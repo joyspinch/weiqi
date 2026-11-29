@@ -1,67 +1,91 @@
-# 围棋 · WEIQI
+# 手谈（围棋 v3）
 
-> 19 路棋盘，点击落子，提子自动结算；形势判断 AI 对弈，支持停一手与认输。
+中国数子法、黑贴 7.5 子的完整围棋：人机对弈（六档）、9 路段位赛、100 道求解器验证的死活/吃子题、每日一题、八课入门课程、逐手复盘。
 
-用 [Zan](https://github.com/joyspinch/zan-lang) 语言写的独立游戏项目（仓库根自带 git 仓库）。完整设计与实现说明见 [`PROJECT.md`](PROJECT.md)。
+## 玩法与模式
+- **入门课程**：8 个交互小关——气、提多子、逃跑、提子优先与禁着点、打劫、做活（两眼）、杀棋（点眼）、数子与贴目。首次启动有高亮引导指向这里。
+- **段位赛**（9 路）：12 段（新手 → 十级 … 五段 → 职业级），每段 3 星，赢一星输一星，前 3 段输棋不掉星；对手档位随段位提升。不可悔棋/提示/看地盘。
+- **自由对弈**：9 / 13 / 19 路 × 六档电脑，执黑执白任选；可悔棋、提示、形势判断。
+- **死活与吃子**：100 题（吃子 30、杀棋 36、做活 34），局部放大显示、闪烁目标子、提示、失败可「悔一步 / 重来 / 看答案（演示主线）」。
+- **每日一题**：按日期固定选题，记录连续天数。
+- **双人同屏**、**复盘分析**（逐手黑方胜率曲线、好棋/疑问手/败着标记、推演推荐点、跳到下一个失误）。
+- **局外成长**：28 个成就（进度条 + 解锁弹窗）、4 套棋盘（榧木/湘竹/青石/夜墨）与 4 套棋子（蛤碁石/云子/翡翠/琉璃）按条件解锁、战绩/连胜/段位存档；结算页显示升降星与下一个解锁目标。
+- **完整度**：设置页（总音量/音效/音乐分档调节、坐标/手数开关、操作说明、重看引导、二次确认重置存档）、Esc 暂停菜单、中途退出自动存档并可「继续对局」。
 
-## 玩法
+操作：点交叉点落子 · E 形势（地盘）· P 虚手 · U 悔棋 · H 提示 · M 静音 · Esc 暂停/返回 · 复盘中 ← → / A D 逐手
 
-- 19 路棋盘，点击落子，提子自动结算
-- 形势判断 AI 对弈，支持停一手与认输
-- 局终自动数子判定胜负
+## 电脑档位
+| 档位 | 算法 |
+|---|---|
+| 入门 | 启发式（吃子/逃子/紧气）+ 前 4 候选随机 |
+| 初级 | 启发式 + 9 路少量随机对局 |
+| 中级 / 高级 / 业余高段 / 棋圣 | MCTS（UCT + RAVE，带吃子/逃子/避免填眼与自紧气的随机对局策略），推演上限 1.2k / 5k / 20k / 80k 次，时间 0.6 / 1.2 / 2.2 / 4 s；13/19 路推演数按 1/2、1/3 缩减 |
 
-## 构建
+电脑在胜率 < 4% 时中盘认输；落点已是自家稳定地盘时虚手收官；终局用 1500 次随机对局判定死子后按数子法计算。
 
-需要 [zan-lang](https://github.com/joyspinch/zan-lang) 仓库（`zanc` 编译器、公共包与 stdlib 都在里面）：
+## 验证数据（无窗口工具）
+- 推演速度（`WQ_TOOL=bench`）：9 路约 39,000 次/秒，13 路约 14,000 次/秒，19 路约 4,900 次/秒。
+- 档位对战（`WQ_TOOL=match WQ_MATCH=a,b,局数`，9 路，黑白轮换）：
+  - 入门 vs 初级：1 : 9（平均 84 手）
+  - 初级 vs 中级：0 : 10（平均 126 手）
+  - 中级 vs 高级：2 : 8（平均 50 手，多为中盘认输）
+  - 高级 vs 业余高段：2 : 8（平均 51 手）
+  - 业余高段 vs 棋圣：3 : 5（8 局，平均 53 手；顶两档差距较小）
+  - 13 路 中级 vs 高级：1 : 3（4 局，平均 62 手）
+  - 每一档都胜过低一档（入门档对人类新手的胜率未做真人测试）。
+- 题库（`WQ_TOOL=verify`）：100 / 100 通过（杀 36、活 34、吃子 30）。每题用全新求解器复核：正解集合与记录一致（1–2 个正解）、黑方虚手必失败、搜索未触及深度/节点上限。
 
-```powershell
-git clone https://github.com/joyspinch/zan-lang.git
-$env:ZAN_HOME = 'D:/path/to/zan-lang'   # 指到刚克隆的 zan-lang 仓库根
+### 题目怎么来的
+`WQ_TOOL=gen` 随机生成角/边眼形（3–7 目的多联方块，外围守方子按 8 邻接包围、再外一圈攻方墙），随机打开缺口、在眼位放子；吃子题在角部 7×7 窗口随机布子并选一块两气白子。区域死活求解器（区域内落子 + 虚手、置换表、深度上限）判定：攻方胜 = 目标块被提；守方胜 = Benson 无条件活 / 吃子题逃到 4 气 / 双方连续虚手。只保留正解唯一（或 2 个）、虚手必败、未触及上限的局面，按棋盘对称去重。`client/tools/mkdata.py` 把结果写入 `client/src/WqData.zan`。全部为程序生成，不含任何既有题集。
 
-pwsh -File client/tools/build.ps1
+## 自测
+```bash
+./build.sh                                                  # → build/mac/weiqi
+WQ_TOOL=verify ./build/mac/weiqi                            # 校验全部题目
+WQ_TOOL=bench ./build/mac/weiqi                             # 推演速度
+WQ_TOOL=match WQ_MATCH=2,3,10 WQ_SIZE=9 ./build/mac/weiqi   # 档位对战
+WQ_TOOL=gen > client/tools/problems.txt && python3 client/tools/mkdata.py client/tools/problems.txt > client/src/WqData.zan   # 重新出题
+HOME=/tmp/wq-tour KIT_MUTE=1 WQ_TOOL=shots WQ_TOUR=/tmp/wq-shots ./build/mac/weiqi   # 无窗口巡演截图（锁屏也可用）
+python3 ../tools/mac/zpx2png.py /tmp/wq-shots/*.zpx
+```
+截图见 `shots/`（菜单、引导、设置、课程、题库、做题、收藏、成就、形势、暂停、结算、复盘、19 路、段位结算）。
+
+## 语言与全屏
+
+- **16 种语言**：简体中文（源语言，写在代码里）、繁體中文、English、日本語、한국어、Русский、Español、Português (BR)、Deutsch、Français、Italiano、Polski、Türkçe、Tiếng Việt、ไทย、Bahasa Indonesia。共 361 个键，15 个外语包都是逐条手写的，不是机翻。
+- **切换**：首次启动先显示语言选择页（预选系统语言）；设置页「语言」按钮可随时切换，立即生效。存档里只记语言代码。
+- **全屏**：设置页「全屏」开关，或按 F11。状态会保存，下次启动时恢复。
+- **术语**：围棋术语用各语言的通行说法，例如英文 atari / ko / komi / liberty / life and death / tsumego，日文 アタリ / コウ / ダメ / コミ / 死活 / 詰碁，韩文 단수 / 패 / 덤 / 사활。段位用 kyu/dan 体系（日文 級/段，韩文 급/단，泰文 คิว/ดั้ง）。统一译名见 `lang/GLOSSARY.md`。
+- **坐标**：所有语言都用国际通行的 A–T（跳过 I）加数字，左下角为 A1。中文棋谱本来也是这样记的，所以无需另换记谱法。
+- **数字**：小数点跟随语言（德、法、俄等用逗号），由 `fmt.decimal` 键控制。
+- **题目标题**：数据里的标题是中文（如「角部4目 · 黑先活」）。显示时按结构拆出数字，再套各语言的模板（`prob.t_*`），所以数据文件不用翻译。
+- **文件**：
+  - `lang/<code>.json`：翻译。
+  - `lang/zh-Hans.json`：由 `extract` 生成的底本。
+  - `client/src/LangData.zan`：由 `build.sh` 调用 `gen` 生成，不要手改。
+
+```bash
+python3 ../tools/lang.py extract client/src      # 更新底本
+python3 ../tools/lang.py check client/src        # 16 种语言：0 缺失 / 0 占位符错误
+python3 ../common/platform/tools/loc.py check lang --base zh-Hans --langs all   # 残留汉字 / 空串 / 长度比
+HOME=/tmp/wq-en KIT_MUTE=1 KIT_LANG=en WQ_TOOL=shots WQ_TOUR=/tmp/wq-en-shots ./build/mac/weiqi   # 指定语言巡演，缺键会打印 [lang] missing
 ```
 
-产物：`build/weiqi/Weiqi.exe`（运行目录要带上它旁边的 `assets/` 与 `skins/`）。
+验证（2026-11-27）：
+- `lang.py check`：15 个外语包都是 361/361，缺失 0、多余 0、占位符错误 0。
+- `loc.py check`：错误 0，残留汉字 0。「超长」提示都来自很短的中文原文（如「气」→「Liberties」），已在截图里确认放得下。
+- 巡演：en、ja、ru、de、th、zh-Hans 各跑一遍完整巡演（17 张），逐张检查：没有 `[lang] missing`，没有溢出、截断、重叠，没有残留中文。
+- 代表截图在 `shots/lang/`。
 
-## 运行
+## 源码
+`client/src/`：`WqRules.zan`（规则/数子）· `WqAi.zan`（快速对局盘、MCTS、档位、终局判死子）· `WqTsume.zan`（区域死活求解器 + Benson）· `WqTool.zan`（出题/校验/对战/基准）· `WqApp.zan`（界面与流程）· `WqArt.zan`（棋盘棋子美术）· `WqData.zan`（题库，生成）· `BAud/BMeta/BChrome.zan`（三款棋类共用的音频、成长、界面组件）。
 
-```powershell
-cd build/weiqi
-.\Weiqi.exe
-```
-
-## 测试
-
-```powershell
-pwsh -File client/tools/test.ps1
-```
-
-## 目录结构
-
-```
-weiqi/
-client/
-  src/      # 游戏源码（.zan 源码 + HTML 界面设计稿）
-  assets/   # 位图 / 音频素材
-  tests/    # 玩法断言用例
-  tools/    # 构建与测试脚本
-PROJECT.md
-```
-
-## 素材与授权
-
-- **大背景图已改为本地程序化生成**：`client/assets/menu_bg.png`、`menu_bg2.png`、`play_bg.png` 由仓内 `client/tools/make_bgs.py` 生成（纯 numpy + PIL，无外部素材来源），重新生成命令 `python client/tools/make_bgs.py`。
-- **木纹棋盘 / 黑白子 / 结算面板 / 标题由图像模型生成**：这批素材源自 zan-lang 早期围棋模板，由图像模型（gpt-image-2）产出，生成管线为 zan-lang 的 `scripts/gen_assets.ps1` 与 `scripts/gen_game_art.ps1`（统一风格串见 `assets/game/style.md`，棋类品类限定词 `clean puzzle-piece iconography, flat readable shapes`），生成后做绿幕抠图与裁边缩放。逐项来源可追溯：
-  - `board_wood.png` —— [zan-lang `1c586f33`](https://github.com/joyspinch/zan-lang/commit/1c586f33d5f62cb835305cbbe6e2c75128b73c7e)（提交说明原文："Xiangqi: 10 endgame drills, **gpt-image** wood/piece textures"；该木纹图随后被五子棋与围棋共用同一张）。
-  - `stone_black.png` / `stone_white.png` / `title.png` —— [zan-lang `fa95c74f`](https://github.com/joyspinch/zan-lang/commit/fa95c74f0def259aebd9a7cdd206cc0f510ac9e9)（"Add weiqi: 9x9 vs AI with real capture/ko/scoring, tsumego drills, kaya textures"）。
-  - `board_wood2.png` / `stone_black2.png` / `stone_white2.png` / `panel.png` —— [zan-lang `f53ef406`](https://github.com/joyspinch/zan-lang/commit/f53ef4067e78945a094c9e9eed79d158b7f0cda4)（"weiqi: 手绘美术资产"，手绘风格即共享风格串里的 `hand-painted digital illustration`）。
-- 仓库不含任何第三方版权素材；全部位图均为本项目自产（图像模型生成或本地程序化生成）。
-
-## 许可
-
-本仓库采用 [MIT 许可](LICENSE)。依赖的 zan-lang 仓库采用 ZCSL（Zan Community Source License 1.0）。
-
-## 更多文档
-
-- [`PROJECT.md`](PROJECT.md) —— 完整设计与实现说明
-- [`client/README.md`](client/README.md) —— 客户端侧说明
+## 已知不足
+- 电脑思考在主线程进行，高档位每步会卡住界面 1–4 秒（期间显示「思考中」）。
+- 13/19 路电脑明显弱于 9 路（推演次数有限，没有定式/布局知识）。
+- 死活题都在 9 路角/边的小区域内，打劫型死活被刻意排除；题目名称按眼位大小与位置自动命名，没有经典形状名。
+- 终局死子判定依赖随机对局，复杂的双活/大劫可能误判（可悔棋后继续下）。
+- 音乐为程序化合成的单曲循环。
+- 泰文段落按空格（短语）断行，没有做泰文分词词典；新手引导气泡和设置页的操作说明用的是共用组件里的 `Tr.Wrap`（按字断行），泰文可能在词中间换行。
+- 段位徽章内的外文段位名（如 Beginner / Новичок）贴近圆边。
+- 翻译由开发者撰写，尚未经各语言母语棋手审校。

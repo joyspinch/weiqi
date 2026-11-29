@@ -1,0 +1,1318 @@
+using System;
+using System.Collections.Generic;
+using Gui;
+using Game.Foundation.Gui;
+using Kit;
+using Wq;
+
+public class WqApp : IGuiHostLoop {
+    const int SMenu = 0; const int SPlay = 1; const int SSetup = 2; const int SProb = 3; const int SStyle = 4; const int SAch = 5; const int SReview = 6;
+    const int MFree = 0; const int MDuo = 1; const int MProb = 2; const int MLadder = 3; const int MDaily = 4; const int MLesson = 5;
+    const double CX = 563; const double CY = 362; const double SPAN = 492;
+
+    int screen; int overlay;
+    double time;
+    GoBoard b;
+    List<GoBoard> undo;
+    WqMcts mcts;
+    KRng rng;
+    Kit.Fx fx;
+    Prof prof;
+    SettingsView settings; AchView achView; Coach coach;
+    int coachKind;
+    int mode; int size = 9; int human = 1; int tier = 1;
+    bool over; double overT; double finalScore; bool[] dead; string overWhy; int winner;
+    double aiWait = -1; bool aiPending;
+    int lastCapCount; double capT = 9; int capPt = -1;
+    int hoverPt = -1;
+    double mx; double my; bool clicked;
+    string toast; double toastT;
+    string tour; int tourStep; double tourWait;
+    public bool tourDone;
+    bool quitReq;
+    bool usedUndo; int streak;
+    int maxCapInGame;
+    double placeT = 9; int placePt = -1;
+    // 形势
+    bool showEst; int estAt = -1; double[] est;
+    // 死活题
+    int probIdx; int probTab; Tsume ts; List<int> region; string probGoal; int probTarget; int probMoves; int probNeed;
+    int probFail; double probFailT; string probFailWhy; bool probShow; List<int> lineMoves; int linePos; double showT; bool probHinted;
+    int hintPt = -1;
+    // 教学
+    int lessonIdx; double lessonOkT = -1;
+    // 复盘
+    WqReview rev; int revCursor;
+    Roll rollWins;
+
+    string LessonTitle(int i) {
+        string[] t = new string[] { Tr.T("lesson.0.title", "气"), Tr.T("lesson.1.title", "提掉多颗子"), Tr.T("lesson.2.title", "逃跑"), Tr.T("lesson.3.title", "提子优先"),
+            Tr.T("lesson.4.title", "打劫"), Tr.T("lesson.5.title", "做活：两只眼"), Tr.T("lesson.6.title", "杀棋：点眼"), Tr.T("lesson.7.title", "数子定胜负") };
+        return t[i];
+    }
+    string LessonText(int i) {
+        string[] t = new string[] {
+            Tr.T("lesson.0.text", "棋子上下左右相邻的空交叉点叫「气」。中间的白子只剩一口气了——下在它最后一口气上，就能把它提掉！"),
+            Tr.T("lesson.1.text", "连在一起的子共用气。这两颗白子只剩一口气，堵住它，一次提掉两颗。"),
+            Tr.T("lesson.2.text", "你的黑子被打吃（只剩一口气）。往外长一步，让它多出几口气逃出来。"),
+            Tr.T("lesson.3.text", "角上这一点黑棋下去看似没有气，但能提掉白子就可以下：提子优先。没有气又提不了子的点叫「禁着点」。"),
+            Tr.T("lesson.4.text", "提掉中间的白子。提完后白棋不能马上提回来，必须先在别处下一手——这就是「打劫」。"),
+            Tr.T("lesson.5.text", "黑棋要有两只「眼」才能活。下在三个空点的正中间，把它分成两只眼。"),
+            Tr.T("lesson.6.text", "反过来，白棋只要你下在眼位中间，就只剩一只眼，活不了。点在要害上！"),
+            Tr.T("lesson.7.text", "终局时，自己的子加上围住的空点就是你的「子数」。黑 28 子，白 21 子，黑先下要贴 7.5 子：28 − 21 − 7.5 = −0.5，白棋半子胜。") };
+        return t[i];
+    }
+    string[] lessonBoard = new string[] {
+        ".................X.....XOX.......................",
+        ".................XX....XOOX....X.................",
+        ".................O.....OXO.......................",
+        ".OX....OX.....X..................................",
+        "................XO....XO.O....XO.................",
+        "X...XO.XXXXXO.OOOOOO.............................",
+        "O...OX.OOOOOX.XXXXXX.............................",
+        "...XO.....XO.....XO.....XO.....XO.....XO.....XO.." };
+    // 目标：C 提掉目标 / E 逃出(≥3 气) / A 做活 / T 下在指定点 / N 只看
+    string[] lessonGoal = new string[] { "C", "C", "E", "C", "C", "A", "T", "N" };
+    int[] lessonTarget = new int[] { 24, 24, 24, 1, 23, 0, 2, -1 };
+
+    public void Start(GuiHost h) { this.Init(); KitWin.Init(h, "zan-weiqi"); }
+    public void Init() {
+        if (Environment.GetEnvironmentVariable("KIT_GPU") != "1") { Canvas.SetBackend(0); }
+        LangData.Register();
+        Tr.Init("zan-weiqi");
+        Sfx.Init("zan-weiqi");
+        BAud.Init("zan-weiqi", 2);
+        BPal.bgTop = 0xFF2E2A22; BPal.bgBot = 0xFF100E0A; BPal.glow = 0xFF5A4A30;
+        BPal.panTop = 0xFF332A1E; BPal.panBot = 0xFF1C1610; BPal.edge = 0xFF8A7040;
+        BPal.gold = 0xFFF0DCA8; BPal.text = 0xFFF4EEE0; BPal.sub = 0xFFD2C2A0; BPal.dim = 0x90D2C2A0;
+        BPal.btn = 0xFF8A5A24; BPal.btn2 = 0xFF443A2C; BPal.ink = 0xFF0C0A08;
+        this.fx = new Kit.Fx();
+        this.mcts = new WqMcts((int)(DateTime.GetCurrentUnixMilliseconds() % 100000L) + 5);
+        this.rng = new KRng((int)(DateTime.GetCurrentUnixMilliseconds() % 100000L) + 11);
+        this.prof = new Prof("zan-weiqi");
+        BAud.Apply();
+        this.DefineMeta();
+        this.settings = new SettingsView(); this.achView = new AchView(); this.coach = new Coach();
+        this.undo = new List<GoBoard>();
+        this.region = new List<int>(); this.lineMoves = new List<int>();
+        this.rollWins = new Roll();
+        this.tier = this.prof.I("tier", 1);
+        this.size = this.prof.I("size", 9);
+        WqArt.boardStyle = this.prof.I("style_board", 0);
+        WqArt.stoneStyle = this.prof.I("style_stone", 0);
+        this.b = new GoBoard(9);
+        this.tour = Environment.GetEnvironmentVariable("WQ_TOUR");
+        if (this.prof.I("tut_seen", 0) == 0 && !this.Touring() && !Tr.NeedsPick()) { this.MenuCoach(); }
+        Trans.Go();
+    }
+    bool forcePick;   // 巡演截语言选择页用
+    bool Touring() { return this.tour != null && this.tour != ""; }
+
+    void DefineMeta() {
+        Prof p = this.prof;
+        string[] rn = new string[] { Tr.T("rank.0", "新手"), Tr.T("rank.1", "十级"), Tr.T("rank.2", "八级"), Tr.T("rank.3", "六级"), Tr.T("rank.4", "四级"), Tr.T("rank.5", "二级"),
+            Tr.T("rank.6", "初段"), Tr.T("rank.7", "二段"), Tr.T("rank.8", "三段"), Tr.T("rank.9", "四段"), Tr.T("rank.10", "五段"), Tr.T("rank.11", "职业级") };
+        for (int i = 0; i < rn.Length; i = i + 1) { p.rankNames.Add(rn[i]); }
+        p.Def("tutorial", Tr.T("ach.tutorial.name", "入门之道"), Tr.T("ach.tutorial.desc", "完成入门课程"), 1);
+        p.Def("win1", Tr.T("ach.win1.name", "初尝胜果"), Tr.T("ach.win1.desc", "人机对弈首次获胜"), 1);
+        p.Def("win10", Tr.T("ach.win10.name", "十战十胜"), Tr.T("ach.win10.desc", "人机对弈累计获胜 10 盘"), 10);
+        p.Def("streak3", Tr.T("ach.streak3.name", "连战连捷"), Tr.T("ach.streak3.desc", "人机对弈连胜 3 盘"), 3);
+        p.Def("beat2", Tr.T("ach.beat2.name", "小有所成"), Tr.T("ach.beat2.desc", "战胜「中级」电脑"), 1);
+        p.Def("beat3", Tr.T("ach.beat3.name", "登堂入室"), Tr.T("ach.beat3.desc", "战胜「高级」电脑"), 1);
+        p.Def("beat4", Tr.T("ach.beat4.name", "业余强豪"), Tr.T("ach.beat4.desc", "战胜「业余高段」电脑"), 1);
+        p.Def("beat5", Tr.T("ach.beat5.name", "超凡入圣"), Tr.T("ach.beat5.desc", "战胜「棋圣」电脑"), 1);
+        p.Def("prob10", Tr.T("ach.prob10.name", "死活初窥"), Tr.T("ach.prob10.desc", "解开 10 道题"), 10);
+        p.Def("prob40", Tr.T("ach.prob40.name", "死活小成"), Tr.T("ach.prob40.desc", "解开 40 道题"), 40);
+        p.Def("proball", Tr.T("ach.proball.name", "死活大全"), Tr.T("ach.proball.desc", "解开全部题目"), WqData.Problems.Length);
+        p.Def("kill10", Tr.T("ach.kill10.name", "点眼高手"), Tr.T("ach.kill10.desc", "解开 10 道杀棋题"), 10);
+        p.Def("live10", Tr.T("ach.live10.name", "做眼妙手"), Tr.T("ach.live10.desc", "解开 10 道做活题"), 10);
+        p.Def("cap10", Tr.T("ach.cap10.name", "吃子能手"), Tr.T("ach.cap10.desc", "解开 10 道吃子题"), 10);
+        p.Def("daily1", Tr.T("ach.daily1.name", "一日一题"), Tr.T("ach.daily1.desc", "完成一次每日一题"), 1);
+        p.Def("daily7", Tr.T("ach.daily7.name", "七日不辍"), Tr.T("ach.daily7.desc", "每日一题连续 7 天"), 7);
+        p.Def("rank6", Tr.T("ach.rank6.name", "初段之喜"), Tr.T("ach.rank6.desc", "段位升至初段"), 1);
+        p.Def("rank8", Tr.T("ach.rank8.name", "三段棋士"), Tr.T("ach.rank8.desc", "段位升至三段"), 1);
+        p.Def("rank11", Tr.T("ach.rank11.name", "职业水准"), Tr.T("ach.rank11.desc", "段位升至职业级"), 1);
+        p.Def("big13", Tr.T("ach.big13.name", "十三路"), Tr.T("ach.big13.desc", "完成一盘 13 路对局"), 1);
+        p.Def("big19", Tr.T("ach.big19.name", "纵横十九道"), Tr.T("ach.big19.desc", "完成一盘 19 路对局"), 1);
+        p.Def("capper", Tr.T("ach.capper.name", "大吃大喝"), Tr.T("ach.capper.desc", "一盘棋中提掉 10 颗以上的子"), 10);
+        p.Def("bigwin", Tr.T("ach.bigwin.name", "大胜而归"), Tr.T("ach.bigwin.desc", "以 20 子以上的优势获胜"), 1);
+        p.Def("close", Tr.T("ach.close.name", "险中求胜"), Tr.T("ach.close.desc", "以 3 子以内的优势获胜"), 1);
+        p.Def("resign", Tr.T("ach.resign.name", "令其投子"), Tr.T("ach.resign.desc", "让电脑中盘认输"), 1);
+        p.Def("review", Tr.T("ach.review.name", "复盘求进"), Tr.T("ach.review.desc", "完成一次复盘分析"), 1);
+        p.Def("games30", Tr.T("ach.games30.name", "手谈三十局"), Tr.T("ach.games30.desc", "累计对局 30 盘"), 30);
+        p.Def("duo", Tr.T("ach.duo.name", "坐隐对弈"), Tr.T("ach.duo.desc", "完成一盘双人对局"), 1);
+    }
+
+    // ---------------- 解锁 ----------------
+    bool BoardUnlocked(int i) {
+        if (i == 0) { return true; }
+        if (i == 1) { return this.prof.I("rank_best", 0) >= 2; }
+        if (i == 2) { return this.prof.FlagCount("prob") >= 30; }
+        return this.prof.I("beat_max", -1) >= 4;
+    }
+    bool StoneUnlocked(int i) {
+        if (i == 0) { return true; }
+        if (i == 1) { return this.prof.DoneCount() >= 8; }
+        if (i == 2) { return this.prof.Done("streak3"); }
+        return this.prof.I("daily_total", 0) >= 5;
+    }
+    string BoardCond(int i) { string[] t = new string[] { "", Tr.T("style.cond_rank", "段位达到八级"), Tr.T("style.cond_prob30", "解开 30 道题"), Tr.T("style.cond_beat4", "战胜「业余高段」") }; return t[i]; }
+    string StoneCond(int i) { string[] t = new string[] { "", Tr.T("style.cond_ach8", "解锁 8 个成就"), Tr.T("style.cond_streak3", "人机连胜 3 盘"), Tr.T("style.cond_daily5", "累计完成 5 次每日一题") }; return t[i]; }
+    string NextUnlock() {
+        for (int i = 1; i < 4; i = i + 1) { if (!this.BoardUnlocked(i)) { return Tr.F("style.next_board", "下一个解锁：棋盘「{0}」— {1}", WqArt.BoardName(i), this.BoardCond(i)); } }
+        for (int i = 1; i < 4; i = i + 1) { if (!this.StoneUnlocked(i)) { return Tr.F("style.next_stone", "下一个解锁：棋子「{0}」— {1}", WqArt.StoneName(i), this.StoneCond(i)); } }
+        return Tr.T("style.all_unlocked", "全部棋盘与棋子样式均已解锁");
+    }
+    int CountBoards() { int c = 0; for (int i = 0; i < 4; i = i + 1) { if (this.BoardUnlocked(i)) { c = c + 1; } } return c; }
+    int CountStones() { int c = 0; for (int i = 0; i < 4; i = i + 1) { if (this.StoneUnlocked(i)) { c = c + 1; } } return c; }
+
+    // ---------------- 对局 ----------------
+    void Go(int s) { this.screen = s; this.overlay = 0; Trans.Go(); }
+    void ResetState() {
+        this.undo.Clear();
+        this.over = false; this.dead = null; this.overWhy = null;
+        this.showEst = false; this.estAt = -1;
+        this.usedUndo = false; this.maxCapInGame = 0;
+        this.probFail = 0; this.probShow = false; this.probMoves = 0; this.hintPt = -1; this.probHinted = false;
+        this.lessonOkT = -1; this.aiPending = false; this.capT = 9; this.placePt = -1;
+    }
+    void SetFullView() { WqArt.SetView(this.b.n, 0, 0, this.b.n, this.b.n, CX, CY, SPAN); }
+
+    void NewGame(int mode, int human) {
+        this.mode = mode; this.human = human;
+        if (mode == MProb || mode == MDaily) { this.LoadProblem(); }
+        else if (mode == MLesson) { this.LoadLesson(); }
+        else {
+            int n = mode == MLadder ? 9 : this.size;
+            this.b = new GoBoard(n);
+            this.SetFullView();
+        }
+        this.ResetState();
+        this.Go(SPlay);
+        this.aiWait = this.AiTurn() ? 0.6 : -1;
+        BAud.Play("place");
+        this.SaveGame();
+        if ((mode == MFree || mode == MLadder) && this.prof.I("coach_play", 0) == 0 && !this.Touring()) { this.PlayCoach(); }
+    }
+    GoBoard FromString(string s, int n) {
+        GoBoard g = new GoBoard(n);
+        for (int i = 0; i < s.Length && i < n * n; i = i + 1) {
+            char ch = s[i];
+            if (ch == 'X' || ch == 'x') { g.c[i] = 1; }
+            if (ch == 'O' || ch == 'o') { g.c[i] = 2; }
+        }
+        g.toMove = 1;
+        return g;
+    }
+    void LoadProblem() {
+        List<string> f = WqData.Problems[this.probIdx].Split('|');
+        this.b = this.FromString(f[0], 9);
+        TB tb = WqTool.Decode(f[0], 9, this.region);
+        this.probGoal = f[1];
+        this.probTarget = Convert.ToInt32(f[2]);
+        this.ts = new Tsume(9, this.region, this.probTarget, this.probGoal == "L" ? 1 : 2);
+        if (this.probGoal == "C") { this.ts.escape = 4; this.ts.maxDepth = 14; } else { this.ts.maxDepth = 22; }
+        this.probNeed = Convert.ToInt32(f[5]);
+        this.lineMoves.Clear();
+        List<string> l = f[4].Split(',');
+        for (int i = 0; i < l.Count; i = i + 1) { this.lineMoves.Add(Convert.ToInt32(l[i])); }
+        // 裁剪视图：题目区域与棋子外扩一格
+        int x0 = 9; int y0 = 9; int x1 = 0; int y1 = 0;
+        for (int i = 0; i < 81; i = i + 1) {
+            if (f[0][i] == '.') { continue; }
+            int x = i % 9; int y = i / 9;
+            x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); x1 = Math.Max(x1, x); y1 = Math.Max(y1, y);
+        }
+        x0 = Math.Max(0, x0 - 1); y0 = Math.Max(0, y0 - 1); x1 = Math.Min(8, x1 + 1); y1 = Math.Min(8, y1 + 1);
+        while (x1 - x0 < 5) { if (x1 < 8) { x1 = x1 + 1; } else { x0 = x0 - 1; } }
+        while (y1 - y0 < 5) { if (y1 < 8) { y1 = y1 + 1; } else { y0 = y0 - 1; } }
+        int m = Math.Max(x1 - x0, y1 - y0);
+        WqArt.SetView(9, x0, y0, x1 - x0 + 1, y1 - y0 + 1, CX, CY, Math.Min(SPAN, m * 78.0));
+    }
+    void LoadLesson() {
+        this.b = this.FromString(this.lessonBoard[this.lessonIdx], 7);
+        WqArt.SetView(7, 0, 0, 7, 7, CX, CY, 420);
+    }
+    bool AiTurn() {
+        if (this.over || this.mode == MDuo || this.mode == MLesson || this.screen != SPlay) { return false; }
+        if (this.mode == MProb || this.mode == MDaily) { return this.b.toMove == 2 && this.probFail == 0 && !this.probShow; }
+        return this.b.toMove != this.human;
+    }
+
+    void SaveGame() {
+        if (this.mode != MFree && this.mode != MLadder) { return; }
+        string mv = "";
+        for (int i = 0; i < this.b.history.Count; i = i + 1) { mv = mv + (i > 0 ? "," : "") + Convert.ToString(this.b.history[i]); }
+        Store s = this.prof.st;
+        s.SetInt("sv_on", this.over ? 0 : 1); s.SetInt("sv_mode", this.mode); s.SetInt("sv_tier", this.tier);
+        s.SetInt("sv_human", this.human); s.SetInt("sv_size", this.b.n); s.Set("sv_moves", mv);
+        s.Save();
+    }
+    void ResumeGame() {
+        this.tier = this.prof.I("sv_tier", 1);
+        this.mode = this.prof.I("sv_mode", 0);
+        this.human = this.prof.I("sv_human", 1);
+        this.b = new GoBoard(this.prof.I("sv_size", 9));
+        this.SetFullView();
+        this.ResetState();
+        string mv = this.prof.S("sv_moves", "");
+        if (mv != "") {
+            List<string> l = mv.Split(',');
+            for (int i = 0; i < l.Count; i = i + 1) { GoBoard before = this.b.Clone(); if (this.b.Play(Convert.ToInt32(l[i])) >= 0) { this.undo.Add(before); } }
+        }
+        this.Go(SPlay);
+        this.aiWait = this.AiTurn() ? 0.6 : -1;
+        this.Toast(Tr.T("play.resumed", "继续上次的对局"));
+    }
+
+    public void Event(GuiHost h, int kind, int code) {
+        if (KitWin.Key(kind, code)) { return; }
+        if (kind == 2 && code == 0) { this.clicked = true; }
+        if (kind == 4) {
+            if (code == 27) { this.Back(); }
+            else if (code == 77) { Sfx.ToggleMute(); BAud.Apply(); }
+            else if (this.screen == SPlay && this.overlay == 0) {
+                if (code == 85) { this.Undo(); }
+                else if (code == 72) { this.Hint(); }
+                else if (code == 69) { this.ToggleEst(); }
+                else if (code == 80) { this.HumanPass(); }
+            } else if (this.screen == SReview) {
+                if (code == 37 || code == 65) { this.RevStep(-1); }
+                else if (code == 39 || code == 68) { this.RevStep(1); }
+            }
+        }
+    }
+    void Back() {
+        if (this.coach.Active()) { this.coach.step = -1; this.prof.SetI("tut_seen", 1); this.prof.SetI("coach_play", 1); return; }
+        if (this.overlay != 0) { this.overlay = 0; this.settings.confirm = 0; return; }
+        if (this.screen == SPlay) { this.overlay = 1; BAud.PlayG("page", 0.5); return; }
+        if (this.screen == SMenu) { this.overlay = 3; return; }
+        this.Go(SMenu);
+    }
+    public void FixedUpdate(GuiHost h, int dt) { }
+
+    public void Update(GuiHost h, int dms) {
+        double dt = Math.Min(0.05, Math.Max(0.001, dms / 1000.0));
+        this.mx = G.MouseX(h.MouseX()); this.my = G.MouseY(h.MouseY());
+        this.Tick(dt);
+        KitWin.Update();
+        if (this.quitReq || this.tourDone) { h.RequestStop(); }
+    }
+    public void Tick(double dt) {
+        this.time = this.time + dt;
+        this.fx.Update(dt);
+        Trans.Update(dt);
+        Popups.Update(this.prof, dt);
+        this.coach.Update(dt);
+        this.rollWins.Update(dt);
+        this.overT = this.overT + dt; this.capT = this.capT + dt; this.placeT = this.placeT + dt; this.probFailT = this.probFailT + dt;
+        if (this.toastT > 0) { this.toastT = this.toastT - dt; }
+        if (this.Touring()) { this.Tour(dt); }
+        if (this.screen == SReview && this.rev != null && !this.rev.Done()) {
+            this.rev.Step(this.mcts);
+            if (this.rev.Done()) { this.prof.Bump("review", 1); BAud.Play("good"); }
+        }
+        if (this.lessonOkT >= 0) { this.lessonOkT = this.lessonOkT + dt; if (this.lessonOkT > 1.6) { this.NextLesson(); } }
+        if (this.probShow && this.screen == SPlay) {
+            this.showT = this.showT - dt;
+            if (this.showT <= 0) {
+                if (this.linePos < this.lineMoves.Count) { this.DoPlay(this.lineMoves[this.linePos]); this.linePos = this.linePos + 1; this.showT = 0.9; }
+                else { this.probShow = false; this.Toast(Tr.T("prob.demo_done", "演示完毕，自己再试一次吧")); }
+            }
+        }
+        if (this.screen == SPlay && this.overlay == 0 && this.aiWait >= 0) {
+            this.aiWait = this.aiWait - dt;
+            if (this.aiWait < 0) {
+                if (!this.aiPending) { this.aiPending = true; this.aiWait = 0.001; }
+                else { this.aiPending = false; this.AiMove(); }
+            }
+        }
+    }
+
+    void AiMove() {
+        if (this.mode == MProb || this.mode == MDaily) {
+            int mv = this.ts.Resist(TB.From(this.b));
+            this.DoPlay(mv);
+            this.AfterProbReply();
+            return;
+        }
+        int m = WqBrain.Decide(this.b, this.tier, this.mcts, this.rng);
+        if (m == -2) { this.EndGame(this.human, "ai_resign"); return; }
+        this.DoPlay(m);
+    }
+
+    void DoPlay(int i) {
+        GoBoard before = this.b.Clone();
+        int cap = this.b.Play(i);
+        if (cap < 0) {
+            BAud.PlayG("bad", 0.6);
+            this.Toast(i == this.b.ko ? Tr.T("play.ko_illegal", "打劫：需要先在别处下一手才能提回") : Tr.T("play.suicide", "禁着点：这里没有气，也提不了子"));
+            return;
+        }
+        this.undo.Add(before);
+        this.hintPt = -1;
+        if (i < 0) {
+            this.Toast(before.toMove == 1 ? Tr.T("play.black_pass", "黑棋虚手") : Tr.T("play.white_pass", "白棋虚手"));
+            BAud.Play("select");
+            if (this.b.passes >= 2 && this.mode != MProb && this.mode != MDaily && this.mode != MLesson) { this.EndByCount(); return; }
+        } else {
+            this.placeT = 0; this.placePt = i;
+            BAud.Play(before.toMove == 1 ? "place" : "place2");
+            if (cap > 0) {
+                BAud.Play("cap");
+                this.lastCapCount = cap; this.capT = 0; this.capPt = i;
+                this.fx.Burst(WqArt.PX(i), WqArt.PY(i), 10 + cap * 6, before.toMove == 1 ? 0xFFE8E4DA : 0xFF303438, 260, 4);
+                if (cap >= 3) { this.fx.Shake(6); }
+                int total = before.toMove == this.human ? (this.human == 1 ? this.b.capB : this.b.capW) : 0;
+                if (total > this.maxCapInGame) { this.maxCapInGame = total; }
+            }
+        }
+        this.SaveGame();
+        if (this.mode == MLesson) { this.LessonCheck(i, cap); return; }
+        if ((this.mode == MProb || this.mode == MDaily) && before.toMove == 1 && !this.probShow) { this.ProbCheck(); return; }
+        this.aiWait = this.AiTurn() ? 0.35 : -1;
+    }
+
+    void HumanPass() {
+        if (this.over || this.AiTurn() || this.mode == MProb || this.mode == MDaily || this.mode == MLesson) { return; }
+        this.DoPlay(-1);
+    }
+
+    // 双方虚手：判死子、数子
+    void EndByCount() {
+        this.dead = new bool[this.b.n * this.b.n];
+        double sc = WqBrain.Score(this.b, this.mcts, this.b.n == 9 ? 1500 : 800, this.dead);
+        this.est = new double[this.b.n * this.b.n];
+        for (int i = 0; i < this.est.Length; i = i + 1) { this.est[i] = this.mcts.Own(i); }
+        this.estAt = this.b.history.Count;
+        this.finalScore = sc;
+        this.EndGame(sc > 0 ? 1 : 2, "count");
+    }
+    void EndGame(int winner, string why) {
+        this.over = true; this.overT = 0; this.overWhy = why; this.winner = winner;
+        this.aiWait = -1;
+        bool humanWon = this.mode == MDuo || winner == this.human;
+        Prof p = this.prof;
+        this.rankBefore = p.Rank();
+        this.rankChange = 0;
+        if (this.mode == MFree || this.mode == MLadder) {
+            p.Inc("games", 1); p.Bump("games30", 1);
+            if (this.b.n == 13) { p.Bump("big13", 1); }
+            if (this.b.n == 19) { p.Bump("big19", 1); }
+            p.Max("capper", this.maxCapInGame);
+            if (humanWon) {
+                p.Inc("wins", 1);
+                this.streak = p.Inc("streak", 1);
+                p.Bump("win1", 1); p.Bump("win10", 1); p.Max("streak3", this.streak);
+                if (this.tier > p.I("beat_max", -1)) { p.SetI("beat_max", this.tier); }
+                if (this.tier >= 2) { p.Bump("beat2", 1); }
+                if (this.tier >= 3) { p.Bump("beat3", 1); }
+                if (this.tier >= 4) { p.Bump("beat4", 1); }
+                if (this.tier >= 5) { p.Bump("beat5", 1); }
+                if (why == "ai_resign") { p.Bump("resign", 1); }
+                double margin = Math.Abs(this.finalScore);
+                if (this.dead != null && margin >= 20) { p.Bump("bigwin", 1); }
+                if (this.dead != null && margin <= 3) { p.Bump("close", 1); }
+            } else { p.Inc("losses", 1); p.SetI("streak", 0); this.streak = 0; }
+            if (this.mode == MLadder) {
+                this.rankChange = p.Ladder(humanWon, false);
+                int rk = p.Rank();
+                if (rk >= 6) { p.Bump("rank6", 1); }
+                if (rk >= 8) { p.Bump("rank8", 1); }
+                if (rk >= 11) { p.Bump("rank11", 1); }
+            }
+            p.SetI("sv_on", 0);
+        }
+        if (this.mode == MDuo) { p.Bump("duo", 1); }
+        if (humanWon) { BAud.Play("win"); this.fx.Confetti(640, 720, 120, 1000); } else { BAud.Play("lose"); }
+    }
+    int rankChange; int rankBefore;
+
+    void Undo() {
+        if (this.mode == MLadder) { this.Toast(Tr.T("play.no_undo_ladder", "段位赛不能悔棋")); return; }
+        if (this.mode == MLesson || this.undo.Count == 0) { return; }
+        int n = this.mode == MDuo ? 1 : (this.b.toMove == this.human ? 2 : 1);
+        if (this.mode == MProb || this.mode == MDaily) { n = this.b.toMove == 1 ? 2 : 1; }
+        for (int k = 0; k < n && this.undo.Count > 0; k = k + 1) {
+            this.b = this.undo[this.undo.Count - 1];
+            this.undo.RemoveAt(this.undo.Count - 1);
+            if ((this.mode == MProb || this.mode == MDaily) && this.b.toMove == 1 && this.probMoves > 0) { this.probMoves = this.probMoves - 1; }
+        }
+        this.over = false; this.dead = null; this.probFail = 0; this.hintPt = -1;
+        this.usedUndo = true;
+        this.aiWait = this.AiTurn() ? 0.3 : -1;
+        this.SaveGame();
+        BAud.Play("select");
+    }
+    void Hint() {
+        if (this.over || this.AiTurn() || this.mode == MLadder) { if (this.mode == MLadder) { this.Toast(Tr.T("play.no_hint_ladder", "段位赛不能使用提示")); } return; }
+        if (this.mode == MProb || this.mode == MDaily) {
+            List<int> w = this.ts.WinningMoves(TB.From(this.b));
+            this.hintPt = w.Count > 0 ? w[0] : -1;
+            this.probHinted = true;
+        } else if (this.mode == MLesson) {
+            return;
+        } else {
+            int t = Math.Max(3, this.tier);
+            this.hintPt = WqTiers.Move(this.mcts, this.b, Math.Min(4, t), this.rng);
+        }
+        BAud.Play("star");
+    }
+    void ToggleEst() {
+        if (this.mode == MProb || this.mode == MDaily || this.mode == MLesson) { return; }
+        this.showEst = !this.showEst;
+        if (this.showEst) { this.ComputeEst(); }
+        BAud.Play("select");
+    }
+    void ComputeEst() {
+        if (this.estAt == this.b.history.Count && this.est != null) { return; }
+        this.mcts.Estimate(this.b, this.b.n == 9 ? 500 : 250);
+        this.est = new double[this.b.n * this.b.n];
+        for (int i = 0; i < this.est.Length; i = i + 1) { this.est[i] = this.mcts.Own(i); }
+        this.estAt = this.b.history.Count;
+    }
+
+    // ---------------- 死活题 ----------------
+    void ProbCheck() {
+        TB tb = TB.From(this.b);
+        int term = this.ts.Terminal(tb, 0);
+        this.probMoves = this.probMoves + 1;
+        bool blackAtt = this.probGoal != "L";
+        if (term >= 0) {
+            bool win = blackAtt ? term == 1 : term == 0;
+            if (win) { this.ProbSolved(); } else { this.ProbFailNow(Tr.T("prob.fail_lost", "这步之后已经无法达成目标")); }
+            return;
+        }
+        // 白方行棋：白方能否成功？
+        if (this.ts.Wins(tb, 0)) { this.ProbFailNow(this.probGoal == "L" ? Tr.T("prob.fail_live", "白棋可以破掉你的眼位") : (this.probGoal == "K" ? Tr.T("prob.fail_kill", "白棋可以做活") : Tr.T("prob.fail_cap", "白棋可以逃出"))); return; }
+        BAud.Play("good");
+        this.fx.Text(WqArt.PX(this.b.history[this.b.history.Count - 1]), WqArt.PY(this.b.history[this.b.history.Count - 1]) - 30, Tr.T("prob.good", "好棋！"), 0xFF8BE5B5, 26);
+        if (this.probMoves >= this.probNeed) { this.ProbSolved(); return; }
+        this.aiWait = 0.45;
+    }
+    void AfterProbReply() {
+        TB tb = TB.From(this.b);
+        int term = this.ts.Terminal(tb, 0);
+        if (term >= 0) {
+            bool blackAtt = this.probGoal != "L";
+            bool win = blackAtt ? term == 1 : term == 0;
+            if (win) { this.ProbSolved(); } else { this.ProbFailNow(Tr.T("prob.fail_reply", "对方已经达成目标")); }
+        }
+    }
+    void ProbFailNow(string why) {
+        this.probFail = 1; this.probFailT = 0; this.probFailWhy = why; this.aiWait = -1;
+        BAud.Play("bad"); this.fx.Shake(4);
+    }
+    void ProbSolved() {
+        this.over = true; this.overT = 0; this.winner = 1; this.aiWait = -1;
+        this.overWhy = this.probGoal == "K" ? "killed" : (this.probGoal == "L" ? "lived" : "captured");
+        Prof p = this.prof;
+        if (!p.Flag("prob", this.probIdx)) {
+            p.SetFlag("prob", this.probIdx);
+            string key = this.probGoal == "K" ? "kill10" : (this.probGoal == "L" ? "live10" : "cap10");
+            p.Bump(key, 1);
+        }
+        int solved = p.FlagCount("prob");
+        p.Max("prob10", solved); p.Max("prob40", solved); p.Max("proball", solved);
+        if (this.mode == MDaily) { int st = p.CompleteDaily(); p.Bump("daily1", 1); p.Max("daily7", st); }
+        BAud.Play("win"); this.fx.Confetti(640, 720, 90, 900);
+    }
+    string GoalText() {
+        if (this.probGoal == "K") { return Tr.T("prob.goal_kill", "黑先 · 杀死白棋"); }
+        if (this.probGoal == "L") { return Tr.T("prob.goal_live", "黑先 · 做活黑棋"); }
+        return Tr.T("prob.goal_cap", "黑先 · 吃掉闪光的白子");
+    }
+
+    // ---------------- 教学 ----------------
+    void LessonCheck(int i, int cap) {
+        string g = this.lessonGoal[this.lessonIdx];
+        int tg = this.lessonTarget[this.lessonIdx];
+        bool ok = false;
+        if (g == "C") { ok = this.b.c[tg] == 0; }
+        else if (g == "E") { List<int> st = new List<int>(); ok = this.b.c[tg] == 1 && this.b.Group(tg, st, null) >= 3; }
+        else if (g == "A") { TB tb = TB.From(this.b); ok = tb.Benson(1)[tg]; }
+        else if (g == "T") { ok = i == tg; }
+        if (ok) {
+            this.lessonOkT = 0; BAud.Play("good");
+            this.fx.Burst(WqArt.PX(i), WqArt.PY(i), 26, 0xFFFFD34D, 280, 4);
+            this.fx.Text(WqArt.PX(i), WqArt.PY(i) - 36, this.lessonIdx == 4 ? Tr.T("lesson.ko_ok", "白棋不能马上提回！") : Tr.T("lesson.ok", "做得好！"), 0xFFFFE08A, 26);
+        } else {
+            BAud.Play("bad"); this.Toast(Tr.T("lesson.wrong", "不对哦，再读一读左边的说明"));
+            this.b = this.undo[this.undo.Count - 1]; this.undo.RemoveAt(this.undo.Count - 1);
+        }
+    }
+    void NextLesson() {
+        this.lessonOkT = -1;
+        this.lessonIdx = this.lessonIdx + 1;
+        if (this.lessonIdx >= this.lessonBoard.Length) {
+            this.prof.Bump("tutorial", 1); this.prof.SetI("tut_seen", 1);
+            this.over = true; this.overT = 0; this.winner = 1; this.overWhy = "course";
+            BAud.Play("win"); this.fx.Confetti(640, 720, 120, 1000);
+            return;
+        }
+        this.NewGame(MLesson, 1);
+    }
+
+    // ---------------- 点击 ----------------
+    void OnBoardClick() {
+        if (this.over || this.AiTurn() || this.probFail != 0 || this.probShow || this.lessonOkT >= 0) { return; }
+        int i = WqArt.Pick(Ui.mx, Ui.my);
+        if (i < 0) { return; }
+        if (this.mode == MLesson && this.lessonGoal[this.lessonIdx] == "N") { return; }
+        if ((this.mode == MProb || this.mode == MDaily) && !this.region.Contains(i)) { this.Toast(Tr.T("prob.in_region", "请在题目区域（亮色范围）内落子")); BAud.PlayG("bad", 0.4); return; }
+        this.DoPlay(i);
+        if (this.coach.Waiting()) { this.coach.Next(); }
+    }
+
+    // ---------------- 绘制 ----------------
+    public void Render(GuiHost h, Canvas c, double alpha) { this.Frame(c, h.StageWidth(), h.StageHeight()); }
+    void Frame(Canvas c, int sw, int sh) {
+        G.Begin(c, sw, sh);
+        bool click = this.clicked; this.clicked = false;
+        bool picking = Tr.NeedsPick() || this.forcePick;
+        bool baseClick = click && !picking && this.overlay == 0 && (!this.coach.Active() || (this.coach.Waiting() && this.coach.Allows(this.mx, this.my)));
+        Ui.Begin(this.mx, this.my, baseClick, false, this.time);
+        double sx = this.fx.shakeX; double sy = this.fx.shakeY;
+        G.tx = G.tx + sx * G.k; G.ty = G.ty + sy * G.k;
+        Chrome.Backdrop(this.time, this.screen == SMenu);
+        if (this.screen == SMenu) { this.DrawMenu(); }
+        else if (this.screen == SPlay) { this.DrawPlay(); }
+        else if (this.screen == SSetup) { this.DrawSetup(); }
+        else if (this.screen == SProb) { this.DrawProbList(); }
+        else if (this.screen == SStyle) { this.DrawStyles(); }
+        else if (this.screen == SAch) { if (this.achView.Draw(this.prof, this.time)) { this.Go(SMenu); } }
+        else if (this.screen == SReview) { this.DrawReview(); }
+        this.fx.Draw();
+        G.tx = G.tx - sx * G.k; G.ty = G.ty - sy * G.k;
+        if (this.coach.Active()) {
+            Ui.clicked = click && !baseClick;
+            if (this.coach.Draw()) { this.prof.SetI("tut_seen", 1); this.prof.SetI("coach_play", 1); }
+            if (!this.coach.Active()) { if (this.coachKind == 1) { this.prof.SetI("tut_seen", 1); } else { this.prof.SetI("coach_play", 1); } }
+        }
+        if (this.overlay != 0) { Ui.clicked = click; this.DrawOverlay(); }
+        if (picking) {
+            // 首次启动：先选语言
+            Ui.clicked = click;
+            LangPick.Draw(false);
+            if (LangPick.closed) {
+                LangPick.closed = false; this.forcePick = false;
+                Tr.Set(Tr.Code());
+                if (this.prof.I("tut_seen", 0) == 0 && !this.Touring()) { this.MenuCoach(); }
+            }
+        }
+        Ui.Toast(640, 14, this.toast, this.toastT);
+        Popups.Draw();
+        this.fx.DrawFlash();
+        Trans.Draw();
+    }
+    void MenuCoach() {
+        this.coach.Clear(); this.coachKind = 1;
+        this.coach.Add(Tr.T("coach.welcome", "欢迎来到手谈"), Tr.T("coach.welcome_body", "围棋规则很少却变化无穷：人机对弈、段位赛、一百道死活与吃子题、每日一题。先花两分钟学会规则吧！"), 0, 0, 0, 0, false);
+        this.coach.Add(Tr.T("coach.start", "从入门课程开始"), Tr.T("coach.start_body", "点这张卡片，八个小关讲清气、提子、打劫、做眼和数子。"), 40, this.prof.I("sv_on", 0) == 1 ? 428 : 362, 380, 74, true);
+        this.coach.Begin();
+    }
+    void PlayCoach() {
+        this.coach.Clear(); this.coachKind = 2;
+        this.coach.Add(Tr.T("coach.info", "对局信息"), Tr.T("coach.info_body", "左侧是双方：执色、提子数、电脑的思考状态。下面的「形势」按钮可以随时看双方地盘估计。"), 20, 40, 248, 640, false);
+        this.coach.Add(Tr.T("coach.buttons", "按钮"), Tr.T("coach.buttons_body", "右侧有悔棋、提示、虚手和认输。双方连续虚手就数子结束，死子会自动判定。"), 858, 40, 402, 640, false);
+        this.coach.Add(Tr.T("coach.place", "落子"), Tr.T("coach.place_body", "点交叉点落子。Esc 暂停，E 形势，P 虚手。下第一手吧！"), WqArt.ox - 30, WqArt.oy - 30, (WqArt.vw - 1) * WqArt.cell + 60, (WqArt.vh - 1) * WqArt.cell + 60, true);
+        this.coach.Begin();
+    }
+
+    void DrawOverlay() {
+        if (this.overlay == 1) {
+            bool game = this.mode == MFree || this.mode == MLadder;
+            string[] items = new string[] { Tr.T("pause.resume", "继续"), Tr.T("pause.settings", "设置"), game ? Tr.T("pause.resign", "认输") : Tr.T("pause.restart", "重新开始"), Tr.T("pause.menu", "返回主菜单") };
+            int k = PauseView.Draw(Tr.T("pause.title", "暂 停"), items, this.ModeTitle());
+            if (k == 0) { this.overlay = 0; }
+            else if (k == 1) { this.overlay = 2; }
+            else if (k == 2) { this.overlay = 0; if (game) { if (!this.over) { this.EndGame(3 - this.human, "resign"); } } else { this.NewGame(this.mode, this.human); } }
+            else if (k == 3) { this.Go(SMenu); }
+        } else if (this.overlay == 2) {
+            string[] help = new string[] {
+                Tr.T("help.keys", "· 点交叉点落子；E 形势判断，P 虚手，U 悔棋，H 提示，M 静音，Esc 暂停。"),
+                Tr.T("help.rules", "· 规则：中国数子法，黑贴 7.5 子；禁止自杀，单劫不能立即提回。"),
+                Tr.T("help.end", "· 双方连续虚手后终局，电脑用大量推演判定死子再数子。"),
+                Tr.T("help.review", "· 复盘里用 ← → 或 A / D 逐步查看。") };
+            int r = this.settings.Draw(this.prof, help, 2);
+            double ex = this.settings.extraX; double ey = this.settings.extraY; double ew = this.settings.extraW;
+            bool co = this.prof.I("opt_coords", 1) == 1;
+            bool nc = Chrome.Toggle(ex, ey, ew, Tr.T("set.coords", "显示坐标"), null, co);
+            if (nc != co) { this.prof.SetI("opt_coords", nc ? 1 : 0); }
+            bool mk = this.prof.I("opt_num", 0) == 1;
+            bool nm = Chrome.Toggle(ex, ey + 40, ew, Tr.T("set.numbers", "显示手数"), null, mk);
+            if (nm != mk) { this.prof.SetI("opt_num", nm ? 1 : 0); }
+            if (Chrome.Btn(ex, ey + 92, ew, 38, Tr.T("set.replay_coach", "重看新手引导"), BPal.btn2, true, 15)) { this.prof.SetI("tut_seen", 0); this.prof.SetI("coach_play", 0); this.overlay = 0; this.Go(SMenu); this.MenuCoach(); return; }
+            if (r == 1) { this.overlay = this.screen == SPlay ? 1 : 0; }
+            if (r == 2) { this.Toast(Tr.T("set.reset_done", "存档已重置")); WqArt.boardStyle = 0; WqArt.stoneStyle = 0; this.overlay = 0; this.Go(SMenu); }
+        } else if (this.overlay == 3) {
+            int k = PauseView.Draw(Tr.T("quit.title", "离开手谈？"), new string[] { Tr.T("quit.stay", "继续下棋"), Tr.T("quit.quit", "退出游戏") }, Tr.T("quit.saved", "进度已自动保存"));
+            if (k == 0) { this.overlay = 0; }
+            if (k == 1) { this.quitReq = true; }
+        }
+    }
+
+    // ---------------- 主菜单 ----------------
+    void DrawMenu() {
+        double t = this.time;
+        // 背景：淡淡的棋盘与缓缓落下的棋子
+        for (int i = 0; i < 12; i = i + 1) { G.Line(820 + i * 40, 0, 820 + i * 40, 720, 0x0CF0DCA8, 1.5); G.Line(820, i * 60, 1280, i * 60, 0x0CF0DCA8, 1.5); }
+        for (int i = 0; i < 9; i = i + 1) {
+            double px = 840 + (i * 157 % 420);
+            double py = ((t * (14 + i * 3) + i * 150) % 860) - 70;
+            WqArt.Stone(px, py, 16 + (i % 3) * 3, i % 2 == 0 ? 1 : 2, 0.35);
+        }
+        Chrome.Title(330, 112, Tr.T("menu.title", "手 谈"), Tr.Fit(Tr.T("menu.title", "手 谈"), 420, 96, 40), t);
+        Chrome.FitC(330, 182, Tr.T("menu.subtitle", "围棋 · 第三版"), BPal.sub, 400, 20, false);
+        G.TextL(24, 700, "v3.0", BPal.dim, 13, false);
+        double rx = 40; double ry = 226;
+        Chrome.Panel(rx, ry, 380, 120, 16);
+        Chrome.RankBadge(rx + 64, ry + 54, 40, this.prof.Rank(), this.prof.Stars(), this.prof.starsPer, this.prof.RankName(this.prof.Rank()));
+        Chrome.FitL(rx + 128, ry + 32, Tr.F("menu.rank", "段位 · {0}", this.prof.RankName(this.prof.Rank())), BPal.gold, 240, 20, true);
+        this.rollWins.Set(this.prof.I("wins", 0));
+        Chrome.FitL(rx + 128, ry + 60, Tr.F("menu.stats", "胜 {0}   负 {1}   题 {2}", this.rollWins.Text(), Convert.ToString(this.prof.I("losses", 0)), Convert.ToString(this.prof.FlagCount("prob")) + "/" + Convert.ToString(WqData.Problems.Length)), BPal.text, 240, 15, false);
+        Chrome.FitL(rx + 128, ry + 86, Tr.F("menu.stats2", "成就 {0}   每日连续 {1} 天", Convert.ToString(this.prof.DoneCount()) + "/" + Convert.ToString(this.prof.achs.Count), Convert.ToString(this.prof.DailyStreak())), BPal.sub, 240, 14, false);
+        double cy = 362;
+        if (this.prof.I("sv_on", 0) == 1) {
+            if (Chrome.Btn(40, cy, 380, 54, Tr.T("menu.continue", "继续对局"), 0xFF8A5A24, true, 21)) { this.ResumeGame(); return; }
+            cy = cy + 66;
+        }
+        if (Chrome.Card(40, cy, 380, 74, Tr.T("menu.g_course", "学"), Tr.T("menu.course", "入门课程"), this.prof.Done("tutorial") ? Tr.T("menu.course_done", "已完成 · 可随时重温") : Tr.T("menu.course_sub", "八个小关，两分钟学会规则"), 0xFF2E6A4F, false)) {
+            this.lessonIdx = 0; this.NewGame(MLesson, 1);
+            if (this.coach.Active()) { this.coach.step = -1; this.prof.SetI("tut_seen", 1); }
+            return;
+        }
+        double gx = 470; double gy = 226;
+        int lt = new int[] { 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5 }[Math.Min(11, this.prof.Rank())];
+        if (Chrome.Card(gx, gy, 370, 86, Tr.T("menu.g_ladder", "段"), Tr.T("menu.ladder", "段位赛"), Tr.F("menu.ladder_sub", "9 路 · 对手：{0} · 赢一盘得一星", WqTiers.Name(lt)), 0xFF8A3A24, false)) { this.tier = lt; this.NewGame(MLadder, (this.prof.I("games", 0) % 2) == 0 ? 1 : 2); return; }
+        if (Chrome.Card(gx + 390, gy, 370, 86, Tr.T("menu.g_free", "弈"), Tr.T("menu.free", "自由对弈"), Tr.T("menu.free_sub", "9 / 13 / 19 路 · 六档电脑"), 0xFF7A5A2A, false)) { this.Go(SSetup); return; }
+        bool dd = this.prof.DailyDone();
+        if (Chrome.Card(gx, gy + 104, 370, 86, Tr.T("menu.g_daily", "日"), Tr.T("menu.daily", "每日一题"), dd ? Tr.T("menu.daily_done", "今日已完成 · 明天再来") : Tr.F("menu.daily_sub", "{0} · 连续 {1} 天", Prof.DateText(Prof.Today()), Convert.ToString(this.prof.DailyStreak())), dd ? 0xFF4A5A3A : 0xFFB07A1A, false)) {
+            this.probIdx = this.DailyIdx(); this.NewGame(MDaily, 1); this.Toast(Tr.F("menu.daily_toast", "每日一题 · {0}", this.GoalText())); return;
+        }
+        if (Chrome.Card(gx + 390, gy + 104, 370, 86, Tr.T("menu.g_prob", "活"), Tr.T("menu.prob", "死活与吃子"), Tr.F("menu.prob_sub", "已解 {0} / {1} · 求解器验证正解", Convert.ToString(this.prof.FlagCount("prob")), Convert.ToString(WqData.Problems.Length)), 0xFF6A2A4A, false)) { this.Go(SProb); return; }
+        if (Chrome.Card(gx, gy + 208, 370, 86, Tr.T("menu.g_duo", "友"), Tr.T("menu.duo", "双人同屏"), Tr.T("menu.duo_sub", "和朋友手谈一局"), 0xFF5A4630, false)) { this.NewGame(MDuo, 1); return; }
+        if (Chrome.Card(gx + 390, gy + 208, 370, 86, Tr.T("menu.g_style", "藏"), Tr.T("menu.style", "棋具收藏"), Tr.F("menu.style_sub", "棋盘 {0}/4 · 棋子 {1}/4", Convert.ToString(this.CountBoards()), Convert.ToString(this.CountStones())), 0xFF5A5A2A, false)) { this.Go(SStyle); return; }
+        if (Chrome.Card(gx, gy + 312, 370, 86, Tr.T("menu.g_ach", "就"), Tr.T("menu.ach", "成就"), Tr.F("menu.ach_sub", "{0} / {1} 已解锁", Convert.ToString(this.prof.DoneCount()), Convert.ToString(this.prof.achs.Count)), 0xFF2A4A6A, false)) { this.Go(SAch); return; }
+        if (Chrome.Card(gx + 390, gy + 312, 370, 86, Tr.T("menu.g_review", "复"), Tr.T("menu.review", "复盘上一局"), this.rev != null ? Tr.T("menu.review_sub", "逐手胜率与失误标记") : Tr.T("menu.review_na", "下完一盘后可用"), 0xFF2A5A5A, this.rev == null)) { this.Go(SReview); return; }
+        double by = 650;
+        if (Chrome.Btn(470, by, 360, 44, Tr.T("menu.settings", "设置"), BPal.btn2, true, 17)) { this.overlay = 2; return; }
+        if (Chrome.Btn(860, by, 370, 44, Tr.T("menu.quit", "退出"), 0xFF5A2A22, true, 17)) { this.overlay = 3; return; }
+        Chrome.FitC(240, 690, this.NextUnlock(), BPal.dim, 440, 13, false);
+    }
+    int DailyIdx() { KRng r = new KRng(Prof.Today() * 6151 + 3); return r.Range(WqData.Problems.Length); }
+
+    void DrawSetup() {
+        Chrome.Panel(140, 40, 1000, 640, 22);
+        Chrome.Header(640, 82, Tr.T("setup.title", "自 由 对 弈"), 28);
+        Chrome.FitL(190, 128, Tr.T("setup.board", "棋盘"), BPal.sub, 64, 16, true);
+        int[] sizes = new int[] { 9, 13, 19 };
+        for (int i = 0; i < 3; i = i + 1) {
+            if (Chrome.Btn(260 + i * 130, 108, 118, 40, WqApp.SizeName(sizes[i]), sizes[i] == this.size ? BPal.btn : BPal.btn2, true, 17)) { this.size = sizes[i]; this.prof.SetI("size", this.size); }
+        }
+        Chrome.FitL(660, 128, this.size == 9 ? Tr.T("setup.size9", "9 路：一盘约 10 分钟，电脑最强") : (this.size == 13 ? Tr.T("setup.size13", "13 路：中等长度，电脑推演较少") : Tr.T("setup.size19", "19 路：完整对局，电脑偏弱")), BPal.dim, 440, 13, false);
+        for (int i = 0; i < 6; i = i + 1) {
+            double x = 180 + (i % 3) * 312; double y = 168 + (i / 3) * 146;
+            bool on = this.tier == i;
+            G.Shadow(x, y + 6, 296, 130, 16, 16, 0x90000000);
+            G.RGrad(x, y, 296, 130, 16, on ? 0xFF5A4020 : 0xFF2E2618, on ? 0xFF2E200C : 0xFF1C160E);
+            G.RStroke(x, y, 296, 130, 16, on ? BPal.gold : G.A(BPal.gold, 0.3), on ? 2.5 : 1.2);
+            WqArt.Stone(x + 50, y + 52, 28, i % 2 == 0 ? 1 : 2, 1);
+            Chrome.FitL(x + 96, y + 36, WqTiers.Name(i), on ? BPal.gold : BPal.text, 190, 23, true);
+            Chrome.FitL(x + 96, y + 66, WqTiers.Description(i), BPal.sub, 190, 14, false);
+            int beat = this.prof.I("beat_max", -1);
+            Chrome.FitL(x + 96, y + 96, i <= beat ? Tr.T("setup.beaten", "已战胜过") : Tr.T("setup.unbeaten", "尚未战胜"), i <= beat ? BPal.good : BPal.dim, 190, 13, true);
+            for (int s = 0; s <= i; s = s + 1) { Chrome.Star(x + 50 + (s - i / 2.0) * 14, y + 104, 5, 0xFFFFD34D); }
+            if (Ui.Click(x, y, 296, 130)) { this.tier = i; this.prof.SetI("tier", i); BAud.Play("select"); }
+        }
+        if (Chrome.Btn(360, 486, 260, 62, Tr.T("setup.black", "执黑先行"), 0xFF1E2024, true, 22)) { this.NewGame(MFree, 1); return; }
+        if (Chrome.Btn(660, 486, 260, 62, Tr.T("setup.white", "执白后行"), 0xFF8A8478, true, 22)) { this.NewGame(MFree, 2); return; }
+        Chrome.FitC(640, 574, Tr.T("setup.note", "自由对弈可以悔棋、提示和看形势；想计入段位请走「段位赛」。"), BPal.dim, 940, 14, false);
+        if (Chrome.Btn(540, 606, 200, 46, Tr.T("ui.back", "返回"), BPal.btn2, true, 17)) { this.Go(SMenu); }
+    }
+
+    void DrawProbList() {
+        Chrome.Panel(50, 30, 1180, 660, 22);
+        Chrome.Header(640, 70, Tr.T("prob.list_title", "死 活 与 吃 子"), 28);
+        string[] tabs = new string[] { Tr.T("prob.tab_cap", "吃子"), Tr.T("prob.tab_kill", "杀棋"), Tr.T("prob.tab_live", "做活") };
+        string[] goals = new string[] { "C", "K", "L" };
+        int[] st = new int[3]; int[] cnt = new int[3];
+        for (int i = 0; i < WqData.Problems.Length; i = i + 1) {
+            string g = WqData.Problems[i].Split('|')[1];
+            int k = g == "C" ? 0 : (g == "K" ? 1 : 2);
+            if (cnt[k] == 0) { st[k] = i; }
+            cnt[k] = cnt[k] + 1;
+        }
+        for (int k = 0; k < 3; k = k + 1) {
+            int solved = 0;
+            for (int i = 0; i < cnt[k]; i = i + 1) { if (this.prof.Flag("prob", st[k] + i)) { solved = solved + 1; } }
+            double x = 250 + k * 270;
+            if (Chrome.Btn(x, 100, 250, 50, Tr.F("prob.tab_n", "{0} · {1} 题", tabs[k], Convert.ToString(cnt[k])), k == this.probTab ? BPal.btn : BPal.btn2, true, 18)) { this.probTab = k; }
+            Chrome.Bar(x + 10, 158, 230, 7, solved / (double)Math.Max(1, cnt[k]), BPal.gold);
+            Chrome.FitC(x + 125, 176, Tr.F("prob.solved_n", "已解 {0} / {1}", Convert.ToString(solved), Convert.ToString(cnt[k])), BPal.dim, 240, 12, false);
+        }
+        int tb = this.probTab;
+        for (int j = 0; j < cnt[tb]; j = j + 1) {
+            int idx = st[tb] + j;
+            double x = 100 + (j % 9) * 122; double y = 196 + (j / 9) * 102;
+            bool done = this.prof.Flag("prob", idx);
+            bool hov = Ui.Hit(x, y, 110, 92);
+            G.Shadow(x, y + 4, 110, 92, 12, 10, 0x80000000);
+            G.RGrad(x, y - (hov ? 2 : 0), 110, 92, 12, done ? 0xFF2E6A4F : (hov ? 0xFF4A3C26 : 0xFF33291A), done ? 0xFF1A3A2A : 0xFF1E180E);
+            G.RStroke(x, y - (hov ? 2 : 0), 110, 92, 12, hov ? BPal.gold : G.A(BPal.gold, 0.25), 1.4);
+            // 缩略图：题目角部 5×5
+            string bs = WqData.Problems[idx].Split('|')[0];
+            for (int yy = 0; yy < 5; yy = yy + 1) {
+                for (int xx = 0; xx < 5; xx = xx + 1) {
+                    char ch = bs[yy * 9 + xx];
+                    double px = x + 14 + xx * 10; double py = y + 14 + yy * 10;
+                    if (ch == 'X' || ch == 'x') { G.Circle(px, py, 4.2, 0xFF16181B); }
+                    else if (ch == 'O' || ch == 'o') { G.Circle(px, py, 4.2, 0xFFEDEAE2); }
+                    else if (ch == '+') { G.Circle(px, py, 1.6, 0x60F0DCA8); }
+                }
+            }
+            G.TextR(x + 100, y + 26, Convert.ToString(j + 1), done ? 0xFFBFF5D5 : BPal.text, 22, true);
+            int diff = Convert.ToInt32(WqData.Problems[idx].Split('|')[6]);
+            for (int s = 0; s < Math.Min(5, Math.Max(1, diff - 1)); s = s + 1) { Chrome.Star(x + 96 - s * 11, y + 48, 4, 0xFFFFD34D); }
+            Chrome.FitC(x + 55, y + 76, done ? Tr.T("prob.done", "已解开") : tabs[tb], done ? 0xFF8BE5B5 : BPal.dim, 100, 12, false);
+            if (hov && Ui.clicked) { Ui.clicked = false; this.probIdx = idx; this.NewGame(MProb, 1); this.Toast(this.GoalText()); return; }
+        }
+        if (Chrome.Btn(540, 630, 200, 44, Tr.T("ui.back", "返回"), BPal.btn2, true, 17)) { this.Go(SMenu); }
+    }
+
+    void DrawStyles() {
+        Chrome.Panel(90, 30, 1100, 660, 22);
+        Chrome.Header(640, 70, Tr.T("style.title", "棋 具 收 藏"), 28);
+        G.TextL(140, 116, Tr.T("style.boards", "棋盘"), BPal.gold, 20, true);
+        int keepB = WqArt.boardStyle; int keepS = WqArt.stoneStyle;
+        for (int i = 0; i < 4; i = i + 1) {
+            double x = 140 + i * 256; double y = 136;
+            bool un = this.BoardUnlocked(i); bool on = keepB == i;
+            G.RRect(x, y, 236, 210, 14, on ? 0x50FFD34D : 0x40000000);
+            G.RStroke(x, y, 236, 210, 14, on ? BPal.gold : 0x30FFFFFF, on ? 2.5 : 1);
+            WqArt.boardStyle = i;
+            WqArt.SetView(9, 0, 0, 5, 5, x + 118, y + 84, 96);
+            WqArt.Board(this.time, false);
+            WqArt.Stone(WqArt.PX(10), WqArt.PY(10), 10, 1, 1); WqArt.Stone(WqArt.PX(12), WqArt.PY(12), 10, 2, 1); WqArt.Stone(WqArt.PX(20), WqArt.PY(20), 10, 1, 1);
+            if (!un) { G.RRect(x + 30, y + 14, 176, 140, 10, 0xA0000000); Chrome.FitC(x + 118, y + 84, Tr.T("style.locked", "未解锁"), BPal.dim, 170, 16, true); }
+            WqArt.boardStyle = keepB;
+            Chrome.FitC(x + 118, y + 176, WqArt.BoardName(i), un ? BPal.text : BPal.dim, 226, 17, true);
+            Chrome.FitC(x + 118, y + 198, un ? (on ? Tr.T("style.in_use", "使用中") : Tr.T("style.click_use", "点击使用")) : this.BoardCond(i), un ? (on ? BPal.good : BPal.sub) : BPal.dim, 226, 12, false);
+            if (Ui.Click(x, y, 236, 210)) { if (un) { WqArt.boardStyle = i; keepB = i; this.prof.SetI("style_board", i); BAud.Play("select"); } else { BAud.Play("bad"); this.Toast(Tr.F("style.cond", "解锁条件：{0}", this.BoardCond(i))); } }
+        }
+        G.TextL(140, 382, Tr.T("style.stones", "棋子"), BPal.gold, 20, true);
+        for (int i = 0; i < 4; i = i + 1) {
+            double x = 140 + i * 256; double y = 402;
+            bool un = this.StoneUnlocked(i); bool on = keepS == i;
+            G.RRect(x, y, 236, 180, 14, on ? 0x50FFD34D : 0x40000000);
+            G.RStroke(x, y, 236, 180, 14, on ? BPal.gold : 0x30FFFFFF, on ? 2.5 : 1);
+            WqArt.stoneStyle = i;
+            WqArt.Stone(x + 88, y + 70, 30, 1, un ? 1 : 0.35); WqArt.Stone(x + 148, y + 70, 30, 2, un ? 1 : 0.35);
+            WqArt.stoneStyle = keepS;
+            Chrome.FitC(x + 118, y + 140, WqArt.StoneName(i), un ? BPal.text : BPal.dim, 226, 17, true);
+            Chrome.FitC(x + 118, y + 162, un ? (on ? Tr.T("style.in_use", "使用中") : Tr.T("style.click_use", "点击使用")) : this.StoneCond(i), un ? (on ? BPal.good : BPal.sub) : BPal.dim, 226, 12, false);
+            if (Ui.Click(x, y, 236, 180)) { if (un) { WqArt.stoneStyle = i; keepS = i; this.prof.SetI("style_stone", i); BAud.Play("select"); } else { BAud.Play("bad"); this.Toast(Tr.F("style.cond", "解锁条件：{0}", this.StoneCond(i))); } }
+        }
+        if (Chrome.Btn(540, 630, 200, 44, Tr.T("ui.back", "返回"), BPal.btn2, true, 17)) { this.Go(SMenu); }
+    }
+
+    // ---------------- 对局画面 ----------------
+    string ModeTitle() {
+        if (this.mode == MProb) { return WqApp.ProbTitle(this.probIdx); }
+        if (this.mode == MDaily) { return Tr.F("menu.daily_toast", "每日一题 · {0}", Prof.DateText(Prof.Today())); }
+        if (this.mode == MLesson) { return Tr.F("mode.lesson", "入门课程 · {0}", Convert.ToString(this.lessonIdx + 1) + "/" + Convert.ToString(this.lessonBoard.Length)); }
+        if (this.mode == MDuo) { return Tr.F("mode.duo", "{0} · 双人同屏", WqApp.SizeName(this.b.n)); }
+        if (this.mode == MLadder) { return Tr.F("mode.ladder", "段位赛 · {0}", this.prof.RankName(this.prof.Rank())); }
+        return Tr.F("mode.free", "{0} · {1}", WqApp.SizeName(this.b.n), WqTiers.Name(this.tier));
+    }
+    public static string SizeName(int n) { if (n == 19) { return Tr.T("size.19", "19 路"); } if (n == 13) { return Tr.T("size.13", "13 路"); } return Tr.T("size.9", "9 路"); }
+    // 题目标题：数据里是中文（如「角部4目 · 黑先活」「吃子 · 2 手」），按结构换成当前语言
+    public static string ProbTitle(int idx) {
+        string t = WqData.Problems[idx].Split('|')[7];
+        string num = "";
+        for (int i = 0; i < t.Length; i = i + 1) { char c = t[i]; if (c >= '0' && c <= '9') { num = num + t.Substring(i, 1); } }
+        if (t.StartsWith("吃子")) { return Tr.F("prob.t_cap", "吃子 · {0} 手", num); }
+        bool corner = t.StartsWith("角");
+        bool live = t.EndsWith("活");
+        if (corner) { return live ? Tr.F("prob.t_corner_live", "角部{0}目 · 黑先活", num) : Tr.F("prob.t_corner_kill", "角部{0}目 · 黑先杀", num); }
+        return live ? Tr.F("prob.t_side_live", "边上{0}目 · 黑先活", num) : Tr.F("prob.t_side_kill", "边上{0}目 · 黑先杀", num);
+    }
+    // 结束原因：内部代码 → 当前语言
+    string WhyText(string why) {
+        if (why == "ai_resign") { return Tr.T("why.ai_resign", "电脑中盘认输"); }
+        if (why == "resign") { return Tr.T("why.resign", "中盘认输"); }
+        if (why == "count") { return Tr.T("why.count", "双方虚手 · 数子"); }
+        if (why == "killed") { return Tr.T("why.killed", "白棋已死"); }
+        if (why == "lived") { return Tr.T("why.lived", "黑棋已活"); }
+        if (why == "captured") { return Tr.T("why.captured", "白子逃不掉了"); }
+        if (why == "course") { return Tr.T("why.course", "入门课程完成"); }
+        return why == null ? "" : why;
+    }
+
+    void DrawPlay() {
+        this.DrawBoardArea();
+        this.DrawLeft();
+        this.DrawRight();
+        if (this.probFail != 0) { this.DrawProbFail(); }
+        if (this.over && this.mode != MLesson || (this.mode == MLesson && this.over)) { this.DrawResult(); }
+    }
+
+    void DrawBoardArea() {
+        WqArt.Board(this.time, this.prof.I("opt_coords", 1) == 1 && this.mode != MProb && this.mode != MDaily);
+        int n = this.b.n;
+        double r = WqArt.cell * 0.47;
+        // 题目区域提示
+        if ((this.mode == MProb || this.mode == MDaily) && !this.over) {
+            for (int k = 0; k < this.region.Count; k = k + 1) {
+                int i = this.region[k];
+                if (this.b.c[i] == 0) { G.Circle(WqArt.PX(i), WqArt.PY(i), r * 0.75, 0x30FFF2C0); G.Circle(WqArt.PX(i), WqArt.PY(i), r * 0.12, 0x90FFF2C0); }
+            }
+        }
+        // 形势 / 终局归属
+        bool showOwn = (this.showEst && this.est != null && this.estAt == this.b.history.Count) || (this.over && this.est != null && this.dead != null);
+        if (this.showEst && !this.over) { this.ComputeEst(); }
+        int last = this.b.history.Count > 0 ? this.b.history[this.b.history.Count - 1] : -1;
+        bool nums = this.prof.I("opt_num", 0) == 1 && (this.mode == MFree || this.mode == MDuo || this.mode == MLadder);
+        for (int i = 0; i < n * n; i = i + 1) {
+            if (!WqArt.InView(i)) { continue; }
+            int v = this.b.c[i];
+            if (v == 0) { continue; }
+            double sc = 1;
+            if (i == this.placePt && this.placeT < 0.16) { sc = 1.22 - 0.22 * Ease.OutCubic(this.placeT / 0.16); }
+            bool dd = this.dead != null && this.dead[i];
+            WqArt.Stone(WqArt.PX(i), WqArt.PY(i), r * sc, v, dd ? 0.45 : 1);
+            if (dd) { G.Line(WqArt.PX(i) - r * 0.4, WqArt.PY(i) - r * 0.4, WqArt.PX(i) + r * 0.4, WqArt.PY(i) + r * 0.4, 0xFFE04030, 2.5); G.Line(WqArt.PX(i) + r * 0.4, WqArt.PY(i) - r * 0.4, WqArt.PX(i) - r * 0.4, WqArt.PY(i) + r * 0.4, 0xFFE04030, 2.5); }
+            if (i == last && !nums) { G.Circle(WqArt.PX(i), WqArt.PY(i), r * 0.26, v == 1 ? 0xFFF0F0F0 : 0xFF202020); }
+            if ((this.mode == MProb || this.mode == MDaily) && i == this.probTarget && !this.over && this.probGoal == "C") {
+                G.Ring(WqArt.PX(i), WqArt.PY(i), r + 3, G.A(0xFFFF5A3D, 0.5 + 0.5 * Math.Sin(this.time * 6)), 3);
+            }
+        }
+        if (nums) {
+            for (int k = 0; k < this.b.history.Count; k = k + 1) {
+                int i = this.b.history[k];
+                if (i < 0 || this.b.c[i] == 0) { continue; }
+                G.TextC(WqArt.PX(i), WqArt.PY(i), Convert.ToString(k + 1), this.b.c[i] == 1 ? (i == last ? 0xFFFF7060 : 0xFFF0F0F0) : (i == last ? 0xFFD83020 : 0xFF202020), Math.Min(16, r * 0.8), true);
+            }
+        }
+        if (showOwn) {
+            for (int i = 0; i < n * n; i = i + 1) {
+                double o = this.est[i];
+                bool stoneAlive = this.b.c[i] != 0 && !(this.dead != null && this.dead[i]);
+                if (stoneAlive) { continue; }
+                if (Math.Abs(o) < 0.25) { continue; }
+                double s = WqArt.cell * 0.34 * Math.Min(1, Math.Abs(o));
+                G.Rect(WqArt.PX(i) - s / 2, WqArt.PY(i) - s / 2, s, s, o > 0 ? 0xD0141619 : 0xD0F4F0E6);
+            }
+        }
+        if (this.hintPt >= 0) {
+            double pulse = 0.5 + 0.5 * Math.Sin(this.time * 6);
+            G.Ring(WqArt.PX(this.hintPt), WqArt.PY(this.hintPt), r * 0.8, G.A(0xFF2EB8FF, pulse), 3.5);
+            G.Glow(WqArt.PX(this.hintPt), WqArt.PY(this.hintPt), r * 1.4, G.A(0xFF2EB8FF, 0.3 * pulse), 140);
+        }
+        if (this.mode == MLesson && this.lessonOkT < 0 && !this.over) {
+            string g = this.lessonGoal[this.lessonIdx]; int tg = this.lessonTarget[this.lessonIdx];
+            if (tg >= 0 && (g == "C" || g == "E" || g == "A")) { G.Ring(WqArt.PX(tg), WqArt.PY(tg), r + 4, G.A(0xFFFFD34D, 0.5 + 0.5 * Math.Sin(this.time * 6)), 3); }
+            if (this.lessonIdx == 7) {
+                for (int i = 0; i < 49; i = i + 1) { if (this.b.c[i] == 0) { int x = i % 7; double s = WqArt.cell * 0.3; G.Rect(WqArt.PX(i) - s / 2, WqArt.PY(i) - s / 2, s, s, x <= 2 ? 0xD0141619 : 0xD0F4F0E6); } }
+            }
+        }
+        if (this.capT < 1.0) { G.TextC(Math.Max(340, Math.Min(790, WqArt.PX(this.capPt))), Math.Max(110, WqArt.PY(this.capPt) - 30) - this.capT * 40, Tr.F("play.captured_n", "提 {0} 子", Convert.ToString(this.lastCapCount)), G.A(0xFFFFE08A, 1 - this.capT), 30, true); }
+        // 悬停预览与点击
+        this.hoverPt = -1;
+        if (!this.over && !this.AiTurn() && this.probFail == 0 && !this.probShow && this.overlay == 0) {
+            int i = WqArt.Pick(Ui.mx, Ui.my);
+            if (i >= 0 && this.b.c[i] == 0) { this.hoverPt = i; WqArt.Stone(WqArt.PX(i), WqArt.PY(i), r, this.b.toMove, 0.45); }
+        }
+        double pad = WqArt.cell * 0.5;
+        if (Ui.clicked && Ui.Hit(WqArt.ox - pad, WqArt.oy - pad, (WqArt.vw - 1) * WqArt.cell + pad * 2, (WqArt.vh - 1) * WqArt.cell + pad * 2)) { Ui.clicked = false; this.OnBoardClick(); }
+    }
+
+    void PlayerCard(double x, double y, int col) {
+        bool turn = !this.over && this.b.toMove == col;
+        bool isAi = (this.mode == MFree || this.mode == MLadder) && col != this.human;
+        G.RRect(x, y, 228, 96, 14, turn ? 0x50FFE08A : 0x40000000);
+        if (turn) { G.RStroke(x, y, 228, 96, 14, G.A(0xFFFFE08A, 0.6 + 0.4 * Math.Sin(this.time * 4)), 2); }
+        WqArt.Stone(x + 40, y + 48, 22, col, 1);
+        string name;
+        if (this.mode == MDuo) { name = col == 1 ? Tr.T("play.black", "黑方") : Tr.T("play.white", "白方"); }
+        else if (this.mode == MProb || this.mode == MDaily || this.mode == MLesson) { name = col == 1 ? Tr.T("play.you", "你") : (this.mode == MLesson ? Tr.T("play.white_static", "白棋（不动）") : Tr.T("play.defender", "守方电脑")); }
+        else { name = isAi ? Tr.F("play.ai_name", "电脑 · {0}", WqTiers.Name(this.tier)) : Tr.T("play.you", "你"); }
+        Chrome.FitL(x + 76, y + 30, name, BPal.text, 146, 18, true);
+        int caps = col == 1 ? this.b.capB : this.b.capW;
+        bool komi = col == 2 && this.mode != MProb && this.mode != MDaily && this.mode != MLesson;
+        Chrome.FitL(x + 76, y + 56, komi ? Tr.F("play.caps_komi", "提子 {0} · 贴 7.5", Convert.ToString(caps)) : Tr.F("play.caps", "提子 {0}", Convert.ToString(caps)), BPal.sub, 146, 13, false);
+        if (turn && isAi && this.aiWait >= 0) {
+            Chrome.FitL(x + 76, y + 80, Tr.T("play.thinking", "思考中"), 0xC0FFE08A, 100, 12, false);
+            for (int i = 0; i < 3; i = i + 1) { G.Circle(x + 186 + i * 12, y + 80, 3.5, G.A(0xFFFFE08A, 0.3 + 0.7 * Math.Abs(Math.Sin(this.time * 4 + i)))); }
+        }
+        if (this.mode == MLadder && !isAi) { for (int s = 0; s < this.prof.starsPer; s = s + 1) { Chrome.Star(x + 166 + s * 18, y + 80, 6, s < this.prof.Stars() ? 0xFFFFD34D : 0x50FFFFFF); } }
+    }
+
+    void DrawLeft() {
+        double x = 20; double w = 248;
+        Chrome.Panel(x, 40, w, 640, 18);
+        int topCol = this.human == 1 ? 2 : 1;
+        if (this.mode == MDuo || this.mode == MProb || this.mode == MDaily || this.mode == MLesson) { topCol = 2; }
+        this.PlayerCard(x + 10, 56, topCol);
+        this.PlayerCard(x + 10, 574, 3 - topCol);
+        double my = 170;
+        if (this.mode == MLesson) {
+            Chrome.FitC(x + w / 2, my + 20, Tr.F("lesson.head", "第 {0} 课 · {1}", Convert.ToString(this.lessonIdx + 1), this.LessonTitle(this.lessonIdx)), BPal.gold, w - 20, 19, true);
+            G.RRect(x + 14, my + 44, w - 28, 300, 12, 0xF0FFF6E2);
+            G.RStroke(x + 14, my + 44, w - 28, 300, 12, BPal.btn, 2);
+            WqText.Para(x + 28, my + 58, w - 56, 280, this.LessonText(this.lessonIdx), 0xFF3A2414, 15);
+            if (this.lessonGoal[this.lessonIdx] == "N" && !this.over) {
+                if (Chrome.Btn(x + 40, my + 356, w - 80, 42, Tr.T("lesson.got_it", "明白了"), BPal.btn, true, 16)) { this.lessonOkT = 1.0; BAud.Play("good"); }
+            }
+        } else if (this.mode == MProb || this.mode == MDaily) {
+            List<string> f = WqData.Problems[this.probIdx].Split('|');
+            Chrome.FitC(x + w / 2, my + 24, WqApp.ProbTitle(this.probIdx), BPal.gold, w - 20, 18, true);
+            Chrome.FitC(x + w / 2, my + 58, this.GoalText(), BPal.text, w - 20, 17, true);
+            int diff = Convert.ToInt32(f[6]);
+            for (int s = 0; s < Math.Min(5, Math.Max(1, diff - 1)); s = s + 1) { Chrome.Star(x + w / 2 - 36 + s * 18, my + 88, 7, 0xFFFFD34D); }
+            WqText.Para(x + 24, my + 116, w - 48, 84, this.probGoal == "K" ? Tr.T("prob.desc_kill", "让白棋只剩一只眼或被提掉。白棋会用最顽强的方式抵抗。") : (this.probGoal == "L" ? Tr.T("prob.desc_live", "做出两只真眼。白棋会想尽办法破眼。") : Tr.T("prob.desc_cap", "吃掉闪烁的白子：征、枷、扑都可能用得上。")), BPal.sub, 14);
+            Chrome.FitC(x + w / 2, my + 210, Tr.F("prob.moves", "已走 {0} 手 · 需 {1} 手", Convert.ToString(this.probMoves), Convert.ToString(this.probNeed)), BPal.dim, w - 20, 13, false);
+            Chrome.FitC(x + w / 2, my + 240, Tr.T("prob.verified", "答案由死活求解器验证"), BPal.dim, w - 20, 12, false);
+        } else {
+            Chrome.FitC(x + w / 2, my + 20, Tr.T("play.est_title", "形势判断"), BPal.sub, w - 20, 15, true);
+            double sc = this.b.ScoreBlackMinusWhite(7.5);
+            bool fromEst = this.est != null && this.estAt == this.b.history.Count;
+            if (fromEst) {
+                double s = 0; for (int i = 0; i < this.est.Length; i = i + 1) { s = s + this.est[i]; }
+                sc = s - 7.5;
+            }
+            double frac = Ease.Clamp01(0.5 + sc / (this.b.n * this.b.n) * 1.2);
+            G.RRect(x + 24, my + 40, w - 48, 16, 8, 0xFFE8E4DA);
+            G.RRect(x + 24, my + 40, (w - 48) * frac, 16, 8, 0xFF1C1E22);
+            G.RStroke(x + 24, my + 40, w - 48, 16, 8, 0x50FFFFFF, 1);
+            Chrome.FitC(x + w / 2, my + 76, sc > 0 ? Tr.F("play.lead_black", "黑领先约 {0} 子", Fmt2.D(Math.Abs(sc))) : Tr.F("play.lead_white", "白领先约 {0} 子", Fmt2.D(Math.Abs(sc))), BPal.text, w - 20, 15, false);
+            Chrome.FitC(x + w / 2, my + 98, fromEst ? Tr.T("play.est_mc", "（推演估计，含贴目）") : Tr.T("play.est_rough", "（粗算，按 E 精算）"), BPal.dim, w - 20, 12, false);
+            if (Chrome.Btn(x + 30, my + 120, w - 60, 40, this.showEst ? Tr.T("play.hide_terr", "隐藏地盘") : Tr.T("play.show_terr", "显示地盘（E）"), this.showEst ? 0xFF2E6A4F : BPal.btn2, this.mode != MLadder || this.over, 15)) { this.ToggleEst(); }
+            G.TextC(x + w / 2, my + 186, Tr.F("play.move_n", "第 {0} 手", Convert.ToString(this.b.history.Count)), BPal.sub, 16, true);
+            if (this.mode == MLadder) {
+                Chrome.RankBadge(x + w / 2, my + 268, 38, this.prof.Rank(), this.prof.Stars(), this.prof.starsPer, this.prof.RankName(this.prof.Rank()));
+            }
+        }
+    }
+
+    void DrawRight() {
+        double x = 858; double w = 402;
+        Chrome.Panel(x, 40, w, 640, 18);
+        Chrome.FitC(x + w / 2, 76, this.ModeTitle(), BPal.gold, w - 30, 21, true);
+        G.RRect(x + 24, 100, w - 48, 40, 20, 0x50000000);
+        WqArt.Stone(x + 50, 120, 12, this.b.toMove, 1);
+        string tt = this.over ? Tr.T("play.over", "结束") : (this.AiTurn() ? Tr.T("play.ai_thinking", "电脑思考中…") : (this.b.toMove == 1 ? Tr.T("play.black_to_move", "黑棋落子") : Tr.T("play.white_to_move", "白棋落子")));
+        Chrome.FitL(x + 72, 121, tt, BPal.text, w - 110, 17, true);
+        // 近期着手
+        G.TextL(x + 28, 168, Tr.T("play.record", "着手记录"), BPal.sub, 15, true);
+        string letters = "ABCDEFGHJKLMNOPQRST";
+        int h = this.b.history.Count;
+        int shown = 0;
+        for (int k = h - 1; k >= 0 && shown < 10; k = k - 1) {
+            int i = this.b.history[k];
+            double yy = 198 + shown * 30;
+            if (shown % 2 == 0) { G.RRect(x + 20, yy - 13, w - 40, 26, 6, 0x22000000); }
+            int col = k % 2 == 0 ? 1 : 2;
+            if (this.mode == MProb || this.mode == MDaily || this.mode == MLesson) { col = this.undo.Count > k ? this.undo[k].toMove : col; }
+            WqArt.Stone(x + 44, yy, 8, col, 1);
+            string s = i < 0 ? Tr.T("play.pass", "虚手") : letters.Substring(i % this.b.n, 1) + Convert.ToString(this.b.n - i / this.b.n);
+            G.TextL(x + 62, yy, Tr.F("play.rec_line", "第 {0} 手   {1}", Convert.ToString(k + 1), s), k == h - 1 ? BPal.gold : BPal.text, 15, k == h - 1);
+            shown = shown + 1;
+        }
+        if (h == 0) { G.TextC(x + w / 2, 240, Tr.T("play.no_moves", "还没有落子"), BPal.dim, 14, false); }
+        if (this.over && this.overT >= 0.7) { return; }
+        double by = 520;
+        bool game = this.mode == MFree || this.mode == MLadder || this.mode == MDuo;
+        bool canUndo = this.undo.Count > 0 && this.mode != MLadder && this.mode != MLesson;
+        bool canHint = !this.over && !this.AiTurn() && this.mode != MLadder && this.mode != MLesson && this.probFail == 0;
+        if (Chrome.Btn(x + 24, by, 112, 46, Tr.T("play.undo", "悔棋"), 0xFF5B4630, canUndo, 17)) { this.Undo(); }
+        if (Chrome.Btn(x + 145, by, 112, 46, Tr.T("play.hint", "提示"), 0xFF2F5C9E, canHint, 17)) { this.Hint(); }
+        if (game) {
+            if (Chrome.Btn(x + 266, by, 112, 46, Tr.T("play.pass", "虚手"), 0xFF6A5A3A, !this.over && !this.AiTurn(), 17)) { this.HumanPass(); }
+            if (Chrome.Btn(x + 24, by + 56, 172, 42, Tr.T("pause.resign", "认输"), 0xFF8A2E22, !this.over && this.mode != MDuo, 15)) { this.EndGame(3 - this.human, "resign"); }
+            if (Chrome.Btn(x + 206, by + 56, 172, 42, Tr.T("play.menu_esc", "菜单（Esc）"), BPal.btn2, true, 15)) { this.overlay = 1; }
+        } else {
+            if (Chrome.Btn(x + 266, by, 112, 46, Tr.T("play.retry", "重来"), 0xFF8A2E22, true, 17)) { this.NewGame(this.mode, this.human); }
+            if (Chrome.Btn(x + 24, by + 56, w - 48, 42, Tr.T("play.menu_esc", "菜单（Esc）"), BPal.btn2, true, 15)) { this.overlay = 1; }
+        }
+    }
+
+    void DrawProbFail() {
+        double w = 420; double h = 190; double x = CX - w / 2; double y = CY - h / 2;
+        Chrome.Panel(x, y, w, h, 18);
+        Chrome.FitC(x + w / 2, y + 40, Tr.T("prob.fail", "失 败"), BPal.bad, w - 40, 30, true);
+        Chrome.FitC(x + w / 2, y + 82, this.probFailWhy, BPal.text, w - 30, 16, false);
+        if (Chrome.Btn(x + 24, y + h - 66, 116, 44, Tr.T("prob.undo1", "悔一步"), BPal.btn2, true, 16)) { this.probFail = 0; this.Undo(); return; }
+        if (Chrome.Btn(x + 152, y + h - 66, 116, 44, Tr.T("play.retry", "重来"), 0xFF8A5A2A, true, 16)) { this.NewGame(this.mode, 1); return; }
+        if (Chrome.Btn(x + 280, y + h - 66, 116, 44, Tr.T("prob.show", "看答案"), 0xFF2F5C9E, true, 16)) {
+            this.NewGame(this.mode, 1); this.probShow = true; this.linePos = 0; this.showT = 0.8; return;
+        }
+    }
+
+    void DrawResult() {
+        if (this.overT < 0.7) { return; }
+        double p = Ease.OutBack(Math.Min(1, (this.overT - 0.7) * 3));
+        double w = 382; double h = 470; double x = 868 + (1 - p) * 60; double y = 150;
+        Chrome.Panel(x, y, w, h, 22);
+        bool humanWon = this.mode == MDuo || this.mode == MLesson || this.winner == this.human;
+        string t;
+        if (this.mode == MLesson) { t = Tr.T("res.course", "课 程 完 成"); }
+        else if (this.mode == MProb || this.mode == MDaily) { t = Tr.T("res.solved", "正 解 ！"); }
+        else if (this.mode == MDuo) { t = this.winner == 1 ? Tr.T("res.black_wins", "黑 棋 胜") : Tr.T("res.white_wins", "白 棋 胜"); }
+        else { t = humanWon ? Tr.T("res.win", "胜 利") : Tr.T("res.lose", "败 北"); }
+        Chrome.FitC(x + w / 2, y + 50, t, humanWon ? BPal.gold : BPal.bad, w - 30, 38, true);
+        string sub = this.WhyText(this.overWhy);
+        if (this.dead != null) { sub = this.finalScore > 0 ? Tr.F("res.black_by", "{0} · 黑胜 {1} 子", sub, Fmt2.D(Math.Abs(this.finalScore))) : Tr.F("res.white_by", "{0} · 白胜 {1} 子", sub, Fmt2.D(Math.Abs(this.finalScore))); }
+        Chrome.FitC(x + w / 2, y + 96, sub, BPal.text, w - 30, 16, false);
+        double cy = y + 124;
+        if (this.mode == MLadder) {
+            Chrome.RankBadge(x + 64, cy + 50, 34, this.prof.Rank(), this.prof.Stars(), this.prof.starsPer, this.prof.RankName(this.prof.Rank()));
+            string rc = this.rankChange > 0 ? Tr.F("res.promoted", "晋级！升为 {0}", this.prof.RankName(this.prof.Rank())) : (this.rankChange < 0 ? Tr.F("res.demoted", "降为 {0}", this.prof.RankName(this.prof.Rank())) : (humanWon ? Tr.T("res.star_gain", "获得一颗星") : (this.prof.Rank() < this.prof.safeRanks ? Tr.T("res.star_safe", "新手保护：不掉星") : Tr.T("res.star_lose", "失去一颗星"))));
+            Chrome.FitL(x + 118, cy + 36, rc, humanWon ? BPal.good : BPal.sub, w - 136, 19, true);
+            Chrome.FitL(x + 118, cy + 64, this.prof.Rank() >= 11 ? Tr.T("res.top_rank", "已是最高段位") : Tr.F("res.next_rank", "再得 {0} 星升入 {1}", Convert.ToString(this.prof.starsPer - this.prof.Stars()), this.prof.RankName(this.prof.Rank() + 1)), BPal.sub, w - 136, 14, false);
+        } else if (this.mode == MFree && !humanWon) {
+            WqText.Para(x + 28, cy + 6, w - 56, 120, Tr.T("res.lose_tip", "黑白方块是终局时双方的地盘，打叉的是被判死的子。点「复盘分析」看看哪几手让胜率大幅下降。"), BPal.sub, 14);
+        } else if (this.mode == MProb || this.mode == MDaily) {
+            string sv = Tr.F("res.solved_n", "已解 {0} / {1} 题", Convert.ToString(this.prof.FlagCount("prob")), Convert.ToString(WqData.Problems.Length));
+            if (this.probHinted) { sv = Tr.F("res.with_hint", "{0}（用了提示）", sv); }
+            Chrome.FitC(x + w / 2, cy + 18, sv, BPal.sub, w - 30, 16, false);
+            if (this.mode == MDaily) { Chrome.FitC(x + w / 2, cy + 48, Tr.F("res.daily_streak", "每日一题连续 {0} 天", Convert.ToString(this.prof.DailyStreak())), BPal.gold, w - 30, 18, true); }
+        } else if (this.mode == MFree) {
+            Chrome.FitC(x + w / 2, cy + 18, Tr.F("res.streak", "当前连胜 {0} 盘", Convert.ToString(this.streak)), BPal.gold, w - 30, 18, true);
+        }
+        WqText.Para(x + 28, y + h - 186, w - 56, 50, this.NextUnlock(), BPal.dim, 13);
+        double by = y + h - 126;
+        if (Chrome.Btn(x + 24, by + 58, 160, 44, Tr.T("ui.back", "返回"), BPal.btn2, true, 17)) { this.Go(this.mode == MProb ? SProb : SMenu); return; }
+        bool canRev = (this.mode == MFree || this.mode == MLadder || this.mode == MDuo) && this.b.history.Count >= 6;
+        if (Chrome.Btn(x + w - 184, by + 58, 160, 44, Tr.T("res.review", "复盘分析"), 0xFF2F5C9E, canRev, 17)) { this.StartReview(); return; }
+        string again = this.mode == MProb ? Tr.T("res.next_prob", "下一题") : (this.mode == MLesson ? Tr.T("res.start_play", "开始下棋") : Tr.T("res.again", "再来一局"));
+        if (Chrome.Btn(x + 24, by, w - 48, 48, again, BPal.btn, this.mode != MDaily, 17)) {
+            if (this.mode == MProb) { if (this.probIdx + 1 < WqData.Problems.Length) { this.probIdx = this.probIdx + 1; } this.NewGame(MProb, 1); this.Toast(this.GoalText()); }
+            else if (this.mode == MLesson) { this.tier = 0; this.size = 9; this.NewGame(MFree, 1); }
+            else if (this.mode == MLadder) { this.tier = new int[] { 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5 }[Math.Min(11, this.prof.Rank())]; this.NewGame(MLadder, 3 - this.human); }
+            else { this.NewGame(this.mode, this.human); }
+        }
+    }
+
+    // ---------------- 复盘 ----------------
+    void StartReview() {
+        List<int> mv = new List<int>();
+        for (int i = 0; i < this.b.history.Count; i = i + 1) { mv.Add(this.b.history[i]); }
+        this.rev = new WqReview(this.b.n, mv, this.human, this.mode == MDuo);
+        this.revCursor = 0;
+        this.Go(SReview);
+    }
+    void RevStep(int d) { if (this.rev == null) { return; } this.revCursor = Math.Max(0, Math.Min(this.rev.moves.Count, this.revCursor + d)); BAud.PlayG("select", 0.6); }
+    void DrawReview() {
+        WqReview r = this.rev;
+        if (r == null) { this.Go(SMenu); return; }
+        GoBoard g = new GoBoard(r.n);
+        for (int i = 0; i < this.revCursor; i = i + 1) { g.Play(r.moves[i]); }
+        WqArt.SetView(r.n, 0, 0, r.n, r.n, CX, CY, SPAN);
+        WqArt.Board(this.time, true);
+        double rad = WqArt.cell * 0.47;
+        for (int i = 0; i < r.n * r.n; i = i + 1) { if (g.c[i] != 0) { WqArt.Stone(WqArt.PX(i), WqArt.PY(i), rad, g.c[i], 1); } }
+        if (this.revCursor > 0) { int lm = r.moves[this.revCursor - 1]; if (lm >= 0) { G.Circle(WqArt.PX(lm), WqArt.PY(lm), rad * 0.26, g.c[lm] == 1 ? 0xFFF0F0F0 : 0xFF202020); } }
+        if (this.revCursor < r.moves.Count && this.revCursor < r.analysed && r.best[this.revCursor] >= 0 && r.best[this.revCursor] != r.moves[this.revCursor]) {
+            int bm = r.best[this.revCursor];
+            G.Ring(WqArt.PX(bm), WqArt.PY(bm), rad * 0.8, 0xFF2EB8FF, 3.5);
+            G.TextC(WqArt.PX(bm), WqArt.PY(bm), Tr.T("review.rec_glyph", "荐"), 0xFF2EB8FF, rad * 0.8, true);
+            int pm = r.moves[this.revCursor];
+            if (pm >= 0) { G.Ring(WqArt.PX(pm), WqArt.PY(pm), rad * 0.8, 0xFFFFB040, 3); }
+        }
+        double lx = 20; double lw = 248;
+        Chrome.Panel(lx, 40, lw, 640, 18);
+        Chrome.FitC(lx + lw / 2, 76, Tr.T("res.review", "复盘分析"), BPal.gold, lw - 20, 24, true);
+        if (!r.Done()) { Chrome.FitC(lx + lw / 2, 110, Tr.T("review.running", "推演分析中…"), BPal.sub, lw - 20, 15, false); Chrome.Bar(lx + 24, 126, lw - 48, 10, r.analysed / (double)Math.Max(1, r.moves.Count), BPal.gold); }
+        else { Chrome.FitC(lx + lw / 2, 110, Tr.T("review.done", "分析完成"), BPal.good, lw - 20, 15, true); }
+        for (int s = 0; s < 2; s = s + 1) {
+            int col = s + 1;
+            double yy = 160 + s * 150;
+            G.RRect(lx + 12, yy, lw - 24, 134, 12, 0x40000000);
+            WqArt.Stone(lx + 40, yy + 30, 14, col, 1);
+            string who = r.duo ? (col == 1 ? Tr.T("play.black", "黑方") : Tr.T("play.white", "白方")) : (col == r.human ? Tr.T("play.you", "你") : Tr.T("review.ai", "电脑"));
+            Chrome.FitL(lx + 64, yy + 30, col == 1 ? Tr.F("review.who_black", "{0}（黑）", who) : Tr.F("review.who_white", "{0}（白）", who), BPal.text, lw - 90, 17, true);
+            Chrome.FitL(lx + 26, yy + 62, Tr.F("review.match", "吻合度 {0}%", Convert.ToString(r.Match(col))), BPal.gold, lw - 50, 18, true);
+            Chrome.FitL(lx + 26, yy + 90, Tr.F("review.counts", "好棋 {0}  疑问 {1}  败着 {2}", Convert.ToString(r.Count(col, 0)), Convert.ToString(r.Count(col, 2)), Convert.ToString(r.Count(col, 3))), BPal.sub, lw - 50, 14, false);
+        }
+        WqText.Para(lx + 18, 470, lw - 36, 190, Tr.T("review.legend", "绿 = 与推演首选一致；橙 = 疑问手（胜率降 8% 以上）；红 = 败着（降 18% 以上）。蓝圈「荐」是推演推荐。"), BPal.dim, 13);
+        double x = 858; double w = 402;
+        Chrome.Panel(x, 40, w, 640, 18);
+        Chrome.FitL(x + 24, 72, Tr.T("review.curve", "黑方胜率曲线"), BPal.sub, w - 48, 15, true);
+        double gx = x + 24; double gy = 90; double gw = w - 48; double gh = 150;
+        G.RRect(gx, gy, gw, gh, 8, 0x50000000);
+        G.Line(gx, gy + gh / 2, gx + gw, gy + gh / 2, 0x40FFFFFF, 1);
+        int nm = r.moves.Count;
+        double px = gx; double py = gy + gh / 2;
+        for (int i = 0; i < r.analysed && i < nm; i = i + 1) {
+            double qx = gx + (i + 1) * gw / Math.Max(1, nm);
+            double qy = gy + gh - r.winB[i] * (gh - 8) - 4;
+            G.Line(px, py, qx, qy, 0xFFF0DCA8, 2);
+            if (r.quality[i] >= 2) { G.Circle(qx, qy, 4, r.quality[i] == 3 ? 0xFFFF4A3A : 0xFFFFA030); }
+            px = qx; py = qy;
+        }
+        double cxg = gx + this.revCursor * gw / Math.Max(1, nm);
+        G.Line(cxg, gy, cxg, gy + gh, 0xA02EB8FF, 2);
+        if (Ui.Hit(gx, gy, gw, gh) && Ui.clicked) { Ui.clicked = false; this.revCursor = (int)Math.Round((Ui.mx - gx) / gw * nm); this.RevStep(0); }
+        double iy = 262;
+        G.RRect(x + 20, iy, w - 40, 120, 12, 0x40000000);
+        string letters = "ABCDEFGHJKLMNOPQRST";
+        if (this.revCursor == 0) { G.TextL(x + 36, iy + 30, Tr.T("review.empty", "空棋盘"), BPal.text, 18, true); Chrome.FitL(x + 36, iy + 62, Tr.T("review.nav", "用 ← → 或下方按钮逐手查看"), BPal.sub, w - 72, 14, false); }
+        else {
+            int i = this.revCursor - 1;
+            int m = r.moves[i];
+            string ms = m < 0 ? Tr.T("play.pass", "虚手") : letters.Substring(m % r.n, 1) + Convert.ToString(r.n - m / r.n);
+            int q = i < r.analysed ? r.quality[i] : -1;
+            string qs = q == 0 ? Tr.T("review.q_good", "好棋") : (q == 1 ? Tr.T("review.q_ok", "正常") : (q == 2 ? Tr.T("review.q_dubious", "疑问手") : (q == 3 ? Tr.T("review.q_blunder", "败着") : Tr.T("review.q_pending", "分析中"))));
+            int qc = q == 0 ? BPal.good : (q == 2 ? 0xFFFFA030 : (q == 3 ? 0xFFFF4A3A : BPal.sub));
+            double qw = G.Measure(qs, 17);
+            Chrome.FitL(x + 36, iy + 28, i % 2 == 0 ? Tr.F("review.move_b", "第 {0} 手 · 黑 {1}", Convert.ToString(i + 1), ms) : Tr.F("review.move_w", "第 {0} 手 · 白 {1}", Convert.ToString(i + 1), ms), BPal.text, w - 90 - qw, 18, true);
+            G.TextR(x + w - 36, iy + 28, qs, qc, 17, true);
+            if (i < r.analysed) {
+                int bm = r.best[i];
+                string bs = bm < 0 ? Tr.T("play.pass", "虚手") : letters.Substring(bm % r.n, 1) + Convert.ToString(r.n - bm / r.n);
+                Chrome.FitL(x + 36, iy + 60, q >= 2 ? Tr.F("review.best_loss", "推演推荐：{0} · 胜率 −{1}%", bs, Convert.ToString((int)Math.Round(r.loss[i] * 100))) : Tr.F("review.best", "推演推荐：{0}", bs), BPal.sub, w - 72, 14, false);
+                Chrome.FitL(x + 36, iy + 90, Tr.F("review.winrate", "走后黑方胜率 {0}%", Convert.ToString((int)Math.Round(r.winB[i] * 100))), BPal.dim, w - 72, 14, false);
+            }
+        }
+        double by = 410;
+        if (Chrome.Btn(x + 24, by, 80, 42, "|◀", BPal.btn2, true, 16)) { this.revCursor = 0; }
+        if (Chrome.Btn(x + 112, by, 80, 42, "◀", BPal.btn2, true, 16)) { this.RevStep(-1); }
+        if (Chrome.Btn(x + 200, by, 80, 42, "▶", BPal.btn2, true, 16)) { this.RevStep(1); }
+        if (Chrome.Btn(x + 288, by, 90, 42, "▶|", BPal.btn2, true, 16)) { this.revCursor = nm; }
+        if (Chrome.Btn(x + 24, by + 56, w - 48, 42, Tr.T("review.next_mistake", "跳到下一个失误"), 0xFF8A5A2A, r.analysed > 0, 15)) {
+            for (int i = this.revCursor; i < r.analysed; i = i + 1) { if (r.quality[i] >= 2) { this.revCursor = i + 1; break; } }
+        }
+        if (Chrome.Btn(x + 24, by + 112, w - 48, 42, Tr.T("pause.menu", "返回主菜单"), BPal.btn, true, 15)) { this.Go(SMenu); }
+    }
+
+    void Toast(string s) { this.toast = s; this.toastT = 2.6; }
+    public void Stop(GuiHost h) { }
+
+    // ---------------- 巡演 ----------------
+    void Shot(string n) {
+        bool click = this.clicked; this.clicked = false;
+        Canvas c = Snap.BeginOff(1280, 720);
+        this.Frame(c, 1280, 720);
+        Snap.EndOff(this.tour + "/" + n + ".zpx", 1280, 720);
+        this.clicked = click;
+    }
+    void Tour(double dt) {
+        this.tourWait = this.tourWait - dt;
+        if (this.tourWait > 0) { return; }
+        int s = this.tourStep;
+        this.tourStep = this.tourStep + 1;
+        if (s == 0) { this.tourWait = 1.2; }
+        else if (s == 1) { this.forcePick = true; this.Shot("wq-00-language"); this.forcePick = false; this.Shot("wq-01-menu"); this.MenuCoach(); this.coach.Next(); this.tourWait = 0.6; }
+        else if (s == 2) { this.Shot("wq-02-coach"); this.coach.step = -1; this.Go(SSetup); this.tourWait = 0.6; }
+        else if (s == 3) { this.Shot("wq-03-setup"); this.lessonIdx = 4; this.NewGame(MLesson, 1); this.tourWait = 0.6; }
+        else if (s == 4) { this.Shot("wq-04-lesson"); this.Go(SProb); this.probTab = 1; this.tourWait = 0.6; }
+        else if (s == 5) { this.Shot("wq-05-problist"); this.probIdx = 40; this.NewGame(MProb, 1); this.tourWait = 0.5; }
+        else if (s == 6) { this.Hint(); this.tourWait = 0.4; }
+        else if (s == 7) { this.Shot("wq-06-problem"); this.DoPlay(this.hintPt); this.tourWait = 1.5; }
+        else if (s == 8) { this.Shot("wq-07-problem2"); this.Go(SStyle); this.tourWait = 0.6; }
+        else if (s == 9) { this.Shot("wq-08-styles"); this.Go(SAch); this.tourWait = 0.6; }
+        else if (s == 10) { this.Shot("wq-09-ach"); this.size = 9; this.tier = 2; this.NewGame(MFree, 1); this.aiWait = -1; this.tourWait = 0.2; }
+        else if (s == 11) {
+            // 自弈：初级（人方）vs 中级，直到终局
+            if (!this.over && this.b.history.Count < 200) {
+                int m = WqBrain.Decide(this.b, this.b.toMove == 1 ? 1 : 2, this.mcts, this.rng);
+                if (m == -2) { this.EndGame(3 - this.b.toMove, "ai_resign"); }
+                else { this.DoPlay(m); this.aiWait = -1; }
+                this.placeT = 9;
+                if (this.b.history.Count == 30) { this.showEst = true; this.ComputeEst(); this.Shot("wq-10-play-est"); this.showEst = false; this.overlay = 1; this.Shot("wq-11-pause"); this.overlay = 2; this.Shot("wq-12-settings"); this.overlay = 0; }
+                this.tourStep = 11; this.tourWait = 0;
+                if (!this.over && this.b.history.Count >= 200) { this.EndByCount(); }
+            } else { this.tourWait = 2.0; }
+        }
+        else if (s == 12) { this.Shot("wq-13-result"); this.StartReview(); this.tourWait = 0.2; }
+        else if (s == 13) { if (!this.rev.Done()) { this.tourStep = 13; this.tourWait = 0.05; } else { this.revCursor = Math.Min(this.rev.moves.Count, 24); this.tourWait = 0.6; } }
+        else if (s == 14) { this.Shot("wq-14-review"); this.size = 19; this.tier = 1; this.NewGame(MFree, 1); this.aiWait = -1; this.tourWait = 0.1; }
+        else if (s == 15) {
+            if (this.b.history.Count < 40) { this.DoPlay(GoAi.Choose(this.b, 1, this.rng)); this.aiWait = -1; this.placeT = 9; this.tourStep = 15; this.tourWait = 0; }
+            else { this.tourWait = 0.4; }
+        }
+        else if (s == 16) { this.Shot("wq-15-19x19"); this.tier = 0; this.NewGame(MLadder, 1); this.finalScore = 12.5; this.dead = null; this.EndGame(1, "ai_resign"); this.tourWait = 2.0; }
+        else if (s == 17) { this.Shot("wq-16-ladder-result"); this.tourDone = true; }
+    }
+}
+
+// 复盘：每个局面推演一次；损失优先用推演树中该着的统计，避免两侧乐观偏差
+public class WqReview {
+    public int n;
+    public List<int> moves;
+    public int human; public bool duo;
+    public int analysed;
+    public double[] winB; public double[] loss; public int[] best; public int[] quality;
+    double[] posB; double[] moverW; double[] childW; int[] childV;
+    int k;
+    GoBoard work;
+    public WqReview(int n, List<int> mv, int human, bool duo) {
+        this.n = n; this.moves = mv; this.human = human; this.duo = duo;
+        int c = mv.Count;
+        this.winB = new double[c]; this.loss = new double[c]; this.best = new int[c]; this.quality = new int[c];
+        this.posB = new double[c + 1]; this.moverW = new double[c + 1]; this.childW = new double[c + 1]; this.childV = new int[c + 1];
+        this.work = new GoBoard(n);
+    }
+    public bool Done() { return this.analysed >= this.moves.Count; }
+    public void Step(WqMcts m) {
+        if (this.Done()) { return; }
+        int po = this.n == 9 ? 4000 : 1500;
+        int mover = this.work.toMove;
+        int bm = m.Search(this.work, po, 160);
+        this.moverW[this.k] = m.rootWin;
+        this.posB[this.k] = mover == 1 ? m.rootWin : 1 - m.rootWin;
+        if (this.k < this.moves.Count) {
+            this.best[this.k] = bm;
+            int v;
+            this.childW[this.k] = m.ChildW(this.moves[this.k], out v);
+            this.childV[this.k] = v;
+        }
+        if (this.k >= 1) {
+            int i = this.k - 1;
+            double l;
+            if (this.childV[i] >= 25) { l = this.moverW[i] - this.childW[i]; }
+            else { l = this.moverW[i] - (1 - this.moverW[this.k]) - 0.08; }
+            if (this.moves[i] == this.best[i] || l < 0) { l = 0; }
+            this.loss[i] = l;
+            this.quality[i] = this.moves[i] == this.best[i] ? 0 : (l >= 0.18 ? 3 : (l >= 0.08 ? 2 : 1));
+            // 曲线：相邻局面平均，抵消行棋方乐观偏差
+            this.winB[i] = (this.posB[i + 1] + this.posB[i]) / 2;
+            this.analysed = i + 1;
+        }
+        if (this.k < this.moves.Count) { this.work.Play(this.moves[this.k]); }
+        this.k = this.k + 1;
+    }
+    public int Count(int col, int q) { int c = 0; for (int i = 0; i < this.analysed; i = i + 1) { if ((i % 2 == 0 ? 1 : 2) == col && this.quality[i] == q) { c = c + 1; } } return c; }
+    public int Match(int col) {
+        int c = 0; int t = 0;
+        for (int i = 0; i < this.analysed; i = i + 1) { if ((i % 2 == 0 ? 1 : 2) == col) { t = t + 1; if (this.quality[i] <= 1) { c = c + 1; } } }
+        return t == 0 ? 0 : c * 100 / t;
+    }
+}
+
+public class Fmt2 {
+    public static string D(double v) {
+        long t = (long)(v * 10.0 + 0.5);
+        long whole = t / 10; long frac = t % 10;
+        if (frac == 0) { return Convert.ToString(whole); }
+        // 小数点按语言（德法俄等用逗号）
+        return Convert.ToString(whole) + Tr.T("fmt.decimal", ".") + Convert.ToString(frac);
+    }
+}
+
+public class WqMain {
+    static void Main() {
+        string tool = Environment.GetEnvironmentVariable("WQ_TOOL");
+        if (tool == "shots") {
+            Canvas.SetBackend(0);
+            WqApp app = new WqApp();
+            app.Init();
+            for (int i = 0; i < 60 * 900 && !app.tourDone; i = i + 1) { app.Tick(1.0 / 60.0); }
+            return;
+        }
+        if (tool != null && tool != "") { WqTool.Run(tool); return; }
+        GuiHost host = new GuiHost("手谈 · Go", 1280, 720, 16);
+        host.Run(new WqApp());
+    }
+}

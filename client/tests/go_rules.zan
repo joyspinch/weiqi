@@ -4,7 +4,45 @@ using Game.Board;
 // 围棋规则断言（项目消费共享包的视角）：
 // 项目里黑 = 1 = 玩家，白 = 2 = AI，颜色口径必须与包一致。
 public class GoRulesCheck {
+    static void Check(bool ok, string reason) {
+        if (!ok) { throw new Exception(reason); }
+    }
+
+    static void InspectGroup() {
+        WqGame game = WqGame.Create(null);
+        game.StartGame(0, 10);
+        game.Put(0, 0, 1); game.Put(1, 0, 1); game.Put(0, 1, 1);
+        int bx = WqGame.BX(); int by = WqGame.BY(); int c = WqGame.Cell();
+        game.OnDownPlay(WqGame.InspectX() + 100, WqGame.ActionY() + 32, 11);
+        game.OnDownPlay(bx, by, 12);
+        Check(game.inspecting && game.inspectedGroup.Count == 3, "whole connected group");
+        Check(game.inspectedLiberties.Count == 3 && game.inspectedLiberties.Contains(10), "shared liberty counted twice");
+        game.OnDownPlay(bx + c, by + c, 13);
+        Check(game.moves == 0 && game.At(1, 1) == 0 && game.inspectedLiberties.Count == 3, "inspection played a stone");
+        game.Put(2, 0, 2); game.Put(0, 2, 2);
+        game.OnDownPlay(bx + 2 * c, by, 14);
+        Check(game.inspectedGroup.Count == 1 && game.inspectedGroup[0] == 2, "select white group");
+        game.OnDownPlay(bx, by, 15);
+        Check(game.inspectedLiberties.Count == 1 && game.inspectedLiberties[0] == 10, "final liberty");
+        Check(game.inspectionText == "黑棋 3 子 · 1 气 · 打吃", "atari feedback");
+        Check(game.go.LastMove == -1 && game.go.KoPoint == -1 && game.go.CapturedByBlack == 0 && !game.aiTurn, "inspector changed rules state");
+        game.ToggleInspection();
+        game.OnDownPlay(bx + c, by + c, 16);
+        Check(game.aiTurn && game.moves == 1 && game.At(1, 1) == 1 && game.inspectedGroup.Count == 0, "return to normal play");
+        game.ToggleInspection();
+        Check(!game.inspecting, "inspection opened during AI reply");
+        game.StartGame(1, 1000);
+        game.ToggleInspection(); game.OnDownPlay(bx + 3 * c, by + 3 * c, 1001);
+        Check(game.inspectedLiberties.Count == 2 && game.mode == 1, "drill liberties");
+        game.PlayerPass(1002);
+        Check(!game.inspecting && game.inspectedLiberties.Count == 0 && game.go.ConsecutivePasses == 1, "pass clears inspection");
+        game.StartGame(2, 1100);
+        Check(!game.inspecting && game.inspectedGroup.Count == 0 && game.moves == 0, "new drill clears inspection");
+        Console.WriteLine("group_inspection OK");
+    }
+
     static void Main() {
+        InspectGroup();
         // 提子：白(4,4) 被黑围住，黑下 (4,5) 提掉它
         GoBoard b = new GoBoard(9);
         b.Play(4, 4, 2);

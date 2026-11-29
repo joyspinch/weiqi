@@ -1,0 +1,307 @@
+using System;
+using System.Collections.Generic;
+using Kit;
+using Wq;
+
+// 无窗口工具：WQ_TOOL=bench | match | gen | verify
+public class WqTool {
+    static long Now() { return DateTime.GetCurrentUnixMilliseconds(); }
+    public static void Run(string mode) {
+        if (mode == "bench") { WqTool.Bench(); }
+        if (mode == "match") { WqTool.Match(); }
+        if (mode == "gen") { WqTool.Gen(); }
+        if (mode == "verify") { WqTool.Verify(); }
+    }
+    static string Env(string k, string d) { string v = Environment.GetEnvironmentVariable(k); return v == null || v == "" ? d : v; }
+
+    static void Bench() {
+        int[] sizes = new int[] { 9, 13, 19 };
+        for (int s = 0; s < 3; s = s + 1) {
+            GoBoard b = new GoBoard(sizes[s]);
+            WqMcts m = new WqMcts(1);
+            long t0 = WqTool.Now();
+            int mv = m.Search(b, 1000000, 1000);
+            long t1 = WqTool.Now();
+            Console.WriteLine(Convert.ToString(sizes[s]) + "路: " + Convert.ToString(m.playouts) + " 次推演 / " + Convert.ToString(t1 - t0) + " ms，首着 " + Convert.ToString(mv) + " 胜率 " + Convert.ToString((int)(m.rootWin * 100)) + "%");
+        }
+    }
+
+    // 一局：返回 1 黑胜 2 白胜；moves 输出手数
+    public static int PlayGame(int size, int tb, int tw, KRng rng, WqMcts mb, WqMcts mw, out int moves, out string why) {
+        GoBoard b = new GoBoard(size);
+        why = "";
+        int limit = size * size * 2 + 20;
+        while (true) {
+            if (b.passes >= 2) { break; }
+            if (b.history.Count >= limit) { why = "手数上限"; break; }
+            int t = b.toMove == 1 ? tb : tw;
+            int mv = WqBrain.Decide(b, t, b.toMove == 1 ? mb : mw, rng);
+            if (mv == -2) { moves = b.history.Count; why = "认输"; return 3 - b.toMove; }
+            if (b.Play(mv) < 0) { b.Play(-1); }
+        }
+        moves = b.history.Count;
+        if (why == "") { why = "数子"; }
+        double sc = WqBrain.Score(b, mb, 600, null);
+        return sc > 0 ? 1 : 2;
+    }
+
+    static void Match() {
+        List<string> a = Env("WQ_MATCH", "2,3,10").Split(',');
+        int ta = Convert.ToInt32(a[0]); int tb = Convert.ToInt32(a[1]); int games = Convert.ToInt32(a[2]);
+        int size = Convert.ToInt32(Env("WQ_SIZE", "9"));
+        WqTiers.timeScale = Convert.ToInt32(Env("WQ_TSCALE", "100")) / 100.0;
+        KRng rng = new KRng(99);
+        WqMcts m1 = new WqMcts(11); WqMcts m2 = new WqMcts(22);
+        int wa = 0; int wb = 0; int plies = 0;
+        long t0 = WqTool.Now();
+        for (int g = 0; g < games; g = g + 1) {
+            bool aBlack = g % 2 == 0;
+            int mv; string why;
+            int r = WqTool.PlayGame(size, aBlack ? ta : tb, aBlack ? tb : ta, rng, aBlack ? m1 : m2, aBlack ? m2 : m1, out mv, out why);
+            bool aWin = (r == 1) == aBlack;
+            if (aWin) { wa = wa + 1; } else { wb = wb + 1; }
+            plies = plies + mv;
+            Console.WriteLine("game " + Convert.ToString(g + 1) + ": " + (aWin ? "A" : "B") + " 胜（" + (r == 1 ? "黑" : "白") + "，" + why + "）" + Convert.ToString(mv) + " 手");
+        }
+        Console.WriteLine(Convert.ToString(size) + "路 档位 " + Convert.ToString(ta) + " vs " + Convert.ToString(tb) + "：A 胜 " + Convert.ToString(wa) + " / B 胜 " + Convert.ToString(wb) + "，平均 " + Convert.ToString(plies / Math.Max(1, games)) + " 手，用时 " + Convert.ToString((WqTool.Now() - t0) / 1000) + " s");
+    }
+
+    // ---------------- 出题 ----------------
+    static KRng R;
+    static List<int> Nbs(int n, int i) {
+        List<int> r = new List<int>();
+        int x = i % n; int y = i / n;
+        if (x > 0) { r.Add(i - 1); } if (x < n - 1) { r.Add(i + 1); } if (y > 0) { r.Add(i - n); } if (y < n - 1) { r.Add(i + n); }
+        return r;
+    }
+    static bool Connected(int n, List<int> cells) {
+        if (cells.Count == 0) { return false; }
+        List<int> seen = new List<int>(); seen.Add(cells[0]);
+        int k = 0;
+        while (k < seen.Count) {
+            List<int> nb = WqTool.Nbs(n, seen[k]); k = k + 1;
+            for (int j = 0; j < nb.Count; j = j + 1) { if (cells.Contains(nb[j]) && !seen.Contains(nb[j])) { seen.Add(nb[j]); } }
+        }
+        return seen.Count == cells.Count;
+    }
+    public static string Encode(TB b, List<int> region) {
+        string s = "";
+        for (int i = 0; i < b.c.Length; i = i + 1) {
+            bool r = region.Contains(i);
+            int v = b.c[i];
+            s = s + (v == 0 ? (r ? "+" : ".") : (v == 1 ? (r ? "x" : "X") : (r ? "o" : "O")));
+        }
+        return s;
+    }
+    public static TB Decode(string s, int n, List<int> region) {
+        TB b = new TB(n);
+        region.Clear();
+        for (int i = 0; i < s.Length && i < n * n; i = i + 1) {
+            char ch = s[i];
+            if (ch == '+' || ch == 'x' || ch == 'o') { region.Add(i); }
+            if (ch == 'X' || ch == 'x') { b.c[i] = 1; }
+            if (ch == 'O' || ch == 'o') { b.c[i] = 2; }
+        }
+        b.toMove = 1;
+        return b;
+    }
+    // 镜像（沿对角线）规范化去重
+    static string Canon(string s, int n) {
+        string t = "";
+        for (int y = 0; y < n; y = y + 1) { for (int x = 0; x < n; x = x + 1) { t = t + s.Substring(x * n + y, 1); } }
+        for (int i = 0; i < s.Length; i = i + 1) { if (s[i] != t[i]) { return (int)s[i] < (int)t[i] ? s : t; } }
+        return s;
+    }
+
+    // 主线：玩家（黑）致胜着 → 对方最顽强应着…；返回玩家着数，-1 失败
+    public static int MainLine(Tsume ts, TB b0, List<int> line) {
+        TB b = b0.Copy();
+        int passes = 0; int pm = 0;
+        for (int step = 0; step < 16; step = step + 1) {
+            int t = ts.Terminal(b, passes);
+            if (t >= 0) { return pm; }
+            int mv;
+            if (b.toMove == 1) {
+                List<int> w = ts.WinningMoves(b);
+                if (w.Count == 0) { return -1; }
+                mv = w[0];
+                for (int k = 0; k < w.Count; k = k + 1) { if (w[k] >= 0) { mv = w[k]; break; } }
+                pm = pm + 1;
+            } else {
+                mv = ts.Resist(b);
+            }
+            line.Add(mv);
+            b.Play(mv);
+            passes = mv < 0 ? passes + 1 : 0;
+        }
+        return pm;
+    }
+
+    static void Gen() {
+        WqTool.R = new KRng(Convert.ToInt32(Env("WQ_SEED", "2026")));
+        int n = 9;
+        int wantK = Convert.ToInt32(Env("WQ_K", "32")); int wantL = Convert.ToInt32(Env("WQ_L", "30")); int wantC = Convert.ToInt32(Env("WQ_C", "26"));
+        int gk = 0; int gl = 0; int gc = 0;
+        List<string> seen = new List<string>();
+        long t0 = WqTool.Now();
+        int tries = 0;
+        int[] rej = new int[8];
+        int maxTries = Convert.ToInt32(Env("WQ_TRIES", "200000"));
+        while ((gk < wantK || gl < wantL || gc < wantC) && tries < maxTries) {
+            tries = tries + 1;
+            bool capture = gc < wantC && (WqTool.R.Range(100) < 35 || (gk >= wantK && gl >= wantL));
+            TB b; List<int> region; int target; string goal; int defender; int esc = 99;
+            if (!capture) {
+                // 眼位：从角或边生长的多联方块
+                List<int> S = new List<int>();
+                int sx = WqTool.R.Range(100) < 55 ? 0 : 1 + WqTool.R.Range(3);
+                S.Add(sx);
+                int k = 3 + WqTool.R.Range(5);
+                int guard = 0;
+                while (S.Count < k && guard < 100) {
+                    guard = guard + 1;
+                    int c = S[WqTool.R.Range(S.Count)];
+                    List<int> nb = WqTool.Nbs(n, c);
+                    int t = nb[WqTool.R.Range(nb.Count)];
+                    if (t % n > 5 || t / n > 3 || S.Contains(t)) { continue; }
+                    S.Add(t);
+                }
+                List<int> D = new List<int>();
+                for (int i = 0; i < S.Count; i = i + 1) {
+                    int sx2 = S[i] % n; int sy2 = S[i] / n;
+                    for (int dy = -1; dy <= 1; dy = dy + 1) { for (int dx = -1; dx <= 1; dx = dx + 1) {
+                        int xx = sx2 + dx; int yy = sy2 + dy;
+                        if (xx < 0 || yy < 0 || xx >= n || yy >= n) { continue; }
+                        int q = yy * n + xx;
+                        if (!S.Contains(q) && !D.Contains(q)) { D.Add(q); }
+                    } }
+                }
+                if (!WqTool.Connected(n, D)) { continue; }
+                List<int> A = new List<int>();
+                for (int i = 0; i < D.Count; i = i + 1) { List<int> nb = WqTool.Nbs(n, D[i]); for (int j = 0; j < nb.Count; j = j + 1) { if (!S.Contains(nb[j]) && !D.Contains(nb[j]) && !A.Contains(nb[j])) { A.Add(nb[j]); } } }
+                b = new TB(n);
+                region = new List<int>();
+                for (int i = 0; i < S.Count; i = i + 1) { region.Add(S[i]); }
+                for (int i = 0; i < D.Count; i = i + 1) { b.c[D[i]] = 2; }
+                for (int i = 0; i < A.Count; i = i + 1) { b.c[A[i]] = 1; }
+                // 扰动：打开缺口、在眼位里放子
+                int gaps = WqTool.R.Range(3);
+                for (int g = 0; g < gaps; g = g + 1) {
+                    int d = D[WqTool.R.Range(D.Count)];
+                    bool touchA = false; List<int> nb = WqTool.Nbs(n, d);
+                    for (int j = 0; j < nb.Count; j = j + 1) { if (b.c[nb[j]] == 1) { touchA = true; } }
+                    if (touchA && b.c[d] == 2) { b.c[d] = 0; region.Add(d); }
+                }
+                int ins = WqTool.R.Range(3);
+                for (int g = 0; g < ins; g = g + 1) {
+                    int s = region[WqTool.R.Range(region.Count)];
+                    if (b.c[s] == 0) { b.c[s] = WqTool.R.Range(100) < 60 ? 1 : 2; }
+                }
+                // 目标：剩余守方子中的一颗
+                target = -1;
+                for (int i = 0; i < D.Count; i = i + 1) { if (b.c[D[i]] == 2) { target = D[i]; break; } }
+                if (target < 0) { continue; }
+                int empt = 0; for (int i = 0; i < region.Count; i = i + 1) { if (b.c[region[i]] == 0) { empt = empt + 1; } }
+                if (empt < 3 || empt > 10) { continue; }
+                // 任务：杀（黑先）或活（守方先 → 颜色互换让玩家执黑）
+                bool live = gl < wantL && (gk >= wantK || WqTool.R.Range(2) == 0);
+                if (live) {
+                    for (int i = 0; i < b.c.Length; i = i + 1) { if (b.c[i] != 0) { b.c[i] = 3 - b.c[i]; } }
+                    defender = 1; goal = "L";
+                } else { defender = 2; goal = "K"; }
+            } else {
+                // 吃子题：角部 7×7 窗内随机子，目标为两气的白块
+                b = new TB(n);
+                int nbk = 5 + WqTool.R.Range(7); int nwh = 4 + WqTool.R.Range(6);
+                for (int i = 0; i < nbk; i = i + 1) { int p = WqTool.R.Range(7) * n + WqTool.R.Range(7); if (b.c[p] == 0) { b.c[p] = 1; } }
+                for (int i = 0; i < nwh; i = i + 1) { int p = WqTool.R.Range(7) * n + WqTool.R.Range(7); if (b.c[p] == 0) { b.c[p] = 2; } }
+                // 不允许已有无气块
+                bool bad = false;
+                for (int i = 0; i < n * n; i = i + 1) { if (b.c[i] != 0 && b.Libs(i, null) <= 1) { bad = true; } }
+                if (bad) { continue; }
+                target = -1;
+                List<int> st = new List<int>();
+                for (int i = 0; i < n * n && target < 0; i = i + 1) {
+                    if (b.c[i] == 2 && b.Libs(i, st) == 2 && st.Count <= 3) { target = i; }
+                }
+                if (target < 0) { continue; }
+                b.Libs(target, st);
+                region = new List<int>();
+                for (int i = 0; i < n * n; i = i + 1) {
+                    if (b.c[i] != 0) { continue; }
+                    int x = i % n; int y = i / n;
+                    if (x > 7 || y > 7) { continue; }
+                    bool near = false;
+                    for (int k2 = 0; k2 < st.Count; k2 = k2 + 1) { int sxx = st[k2] % n; int syy = st[k2] / n; if (Math.Abs(sxx - x) <= 2 && Math.Abs(syy - y) <= 2) { near = true; } }
+                    if (near) { region.Add(i); }
+                }
+                if (region.Count < 5 || region.Count > 13) { continue; }
+                defender = 2; goal = "C"; esc = 4;
+            }
+            b.toMove = 1; b.ko = -1;
+            region.Sort();
+            Tsume ts = new Tsume(n, region, target, defender);
+            ts.escape = esc;
+            ts.maxDepth = capture ? 14 : 22;
+            ts.nodeLimit = 400000;
+            if (ts.Terminal(b, 0) >= 0) { rej[0] = rej[0] + 1; continue; }
+            List<int> win = ts.WinningMoves(b);
+            if (ts.capHits > 0 || ts.nodes > 390000) { rej[1] = rej[1] + 1; continue; }
+            if (win.Count < 1) { rej[2] = rej[2] + 1; continue; }
+            if (win.Count > 2 || win.Contains(-1)) { rej[3] = rej[3] + 1; continue; }
+            // 虚手必须失败
+            TB pb = b.Copy(); pb.Play(-1);
+            if (!ts.Wins(pb, 1)) { rej[4] = rej[4] + 1; continue; }   // 我方虚手后对方必须能成功，否则题目无意义
+            // 用全新的求解器复核（不受共享置换表影响）
+            Tsume ts2 = new Tsume(n, region, target, defender);
+            ts2.escape = esc; ts2.maxDepth = ts.maxDepth;
+            List<int> win2 = ts2.WinningMoves(b);
+            TB pb2 = b.Copy(); pb2.Play(-1);
+            if (ts2.capHits > 0 || win2.Count != win.Count || !ts2.Wins(pb2, 1) || ts2.capHits > 0) { rej[5] = rej[5] + 1; continue; }
+            List<int> line = new List<int>();
+            int pm = WqTool.MainLine(ts, b, line);
+            if (pm < 1 || ts.capHits > 0) { continue; }
+            string enc = WqTool.Encode(b, region);
+            string cn = WqTool.Canon(enc, n);
+            if (seen.Contains(cn)) { continue; }
+            seen.Add(cn);
+            if (goal == "K") { gk = gk + 1; } else if (goal == "L") { gl = gl + 1; } else { gc = gc + 1; }
+            string ans = "";
+            for (int i = 0; i < win.Count; i = i + 1) { ans = ans + (i > 0 ? "," : "") + Convert.ToString(win[i]); }
+            string ls = "";
+            for (int i = 0; i < line.Count; i = i + 1) { ls = ls + (i > 0 ? "," : "") + Convert.ToString(line[i]); }
+            int empt2 = 0; for (int i = 0; i < region.Count; i = i + 1) { if (b.c[region[i]] == 0) { empt2 = empt2 + 1; } }
+            int diff = pm + (win.Count == 1 ? 1 : 0) + empt2 / 3;
+            Console.WriteLine("Q|" + enc + "|" + goal + "|" + Convert.ToString(target) + "|" + ans + "|" + ls + "|" + Convert.ToString(pm) + "|" + Convert.ToString(diff));
+        }
+        Console.WriteLine("# rej term " + Convert.ToString(rej[0]) + " cap " + Convert.ToString(rej[1]) + " nowin " + Convert.ToString(rej[2]) + " many " + Convert.ToString(rej[3]) + " passok " + Convert.ToString(rej[4]));
+        Console.WriteLine("# tries " + Convert.ToString(tries) + " ms " + Convert.ToString(WqTool.Now() - t0) + " K " + Convert.ToString(gk) + " L " + Convert.ToString(gl) + " C " + Convert.ToString(gc));
+    }
+
+
+    static void Verify() {
+        int ok = 0; int bad = 0;
+        int[] cnt = new int[3];
+        long t0 = WqTool.Now();
+        for (int i = 0; i < WqData.Problems.Length; i = i + 1) {
+            List<string> f = WqData.Problems[i].Split('|');
+            List<int> region = new List<int>();
+            TB b = WqTool.Decode(f[0], 9, region);
+            string goal = f[1];
+            int target = Convert.ToInt32(f[2]);
+            Tsume ts = new Tsume(9, region, target, goal == "L" ? 1 : 2);
+            if (goal == "C") { ts.escape = 4; ts.maxDepth = 14; } else { ts.maxDepth = 22; }
+            List<int> win = ts.WinningMoves(b);
+            List<string> ans = f[3].Split(',');
+            string why = "";
+            if (win.Count != ans.Count) { why = "解数不符"; }
+            for (int k = 0; k < ans.Count && why == ""; k = k + 1) { if (!win.Contains(Convert.ToInt32(ans[k]))) { why = "答案不符"; } }
+            TB pb = b.Copy(); pb.Play(-1);
+            if (why == "" && ts.Wins(pb, 1) == false) { why = "虚手也能成功"; }
+            if (why == "" && ts.capHits > 0) { why = "触及深度上限"; }
+            if (why == "") { ok = ok + 1; cnt[goal == "K" ? 0 : (goal == "L" ? 1 : 2)] = cnt[goal == "K" ? 0 : (goal == "L" ? 1 : 2)] + 1; }
+            else { bad = bad + 1; Console.WriteLine("problem " + Convert.ToString(i + 1) + ": " + why); }
+        }
+        Console.WriteLine("死活/吃子题：" + Convert.ToString(ok) + " 通过 / " + Convert.ToString(bad) + " 失败（杀 " + Convert.ToString(cnt[0]) + "，活 " + Convert.ToString(cnt[1]) + "，吃子 " + Convert.ToString(cnt[2]) + "），用时 " + Convert.ToString(WqTool.Now() - t0) + " ms");
+    }
+}

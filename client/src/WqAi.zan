@@ -1,0 +1,576 @@
+using System;
+using System.Collections.Generic;
+using Kit;
+
+namespace Wq;
+
+// 快速对局盘：带边框的一维数组、并查链 + 伪气，用于蒙特卡洛随机对局。
+public class FastGo {
+    public int n;
+    public int W;
+    public int[] col;     // 0 空 1 黑 2 白 3 边
+    public int[] grp;
+    public int[] nxt;
+    public int[] plib;
+    public int[] gsize;
+    public int ko;
+    public int toMove;
+    public int[] empt;    // 空点列表
+    public int[] eidx;    // 点 → 在空点列表中的下标
+    public int ne;
+    public int lastMove;
+    public int moveCount;
+    public int[] dirs;
+
+    public FastGo(int n) {
+        this.n = n; this.W = n + 2;
+        int sz = this.W * this.W;
+        this.col = new int[sz]; this.grp = new int[sz]; this.nxt = new int[sz]; this.plib = new int[sz]; this.gsize = new int[sz];
+        this.empt = new int[sz]; this.eidx = new int[sz];
+        this.dirs = new int[] { 1, -1, this.W, -this.W };
+        this.Clear();
+    }
+    public void Clear() {
+        int sz = this.W * this.W;
+        this.ne = 0;
+        for (int i = 0; i < sz; i = i + 1) {
+            int x = i % this.W; int y = i / this.W;
+            bool border = x == 0 || y == 0 || x == this.W - 1 || y == this.W - 1;
+            this.col[i] = border ? 3 : 0;
+            this.grp[i] = i; this.nxt[i] = i; this.plib[i] = 0; this.gsize[i] = 0;
+            this.eidx[i] = -1;
+            if (!border) { this.eidx[i] = this.ne; this.empt[this.ne] = i; this.ne = this.ne + 1; }
+        }
+        this.ko = -1; this.toMove = 1; this.lastMove = -1; this.moveCount = 0;
+    }
+    public int P(int x, int y) { return (y + 1) * this.W + x + 1; }
+    public int ToIdx(int p) { return (p / this.W - 1) * this.n + (p % this.W - 1); }
+    public int FromIdx(int i) { return (i / this.n + 1) * this.W + i % this.n + 1; }
+
+    public void CopyFrom(FastGo o) {
+        int sz = this.W * this.W;
+        for (int i = 0; i < sz; i = i + 1) {
+            this.col[i] = o.col[i]; this.grp[i] = o.grp[i]; this.nxt[i] = o.nxt[i]; this.plib[i] = o.plib[i]; this.gsize[i] = o.gsize[i];
+            this.eidx[i] = o.eidx[i];
+        }
+        for (int i = 0; i < o.ne; i = i + 1) { this.empt[i] = o.empt[i]; }
+        this.ne = o.ne; this.ko = o.ko; this.toMove = o.toMove; this.lastMove = o.lastMove; this.moveCount = o.moveCount;
+    }
+    public void LoadFrom(GoBoard b) {
+        this.Clear();
+        int keep = b.toMove;
+        for (int i = 0; i < b.n * b.n; i = i + 1) {
+            if (b.c[i] != 0) { this.toMove = b.c[i]; this.Place(this.FromIdx(i)); }
+        }
+        this.toMove = keep;
+        this.ko = b.ko >= 0 ? this.FromIdx(b.ko) : -1;
+        this.lastMove = -1;
+        if (b.history.Count > 0 && b.history[b.history.Count - 1] >= 0) { this.lastMove = this.FromIdx(b.history[b.history.Count - 1]); }
+        this.moveCount = b.history.Count;
+    }
+
+    void RemoveEmpty(int p) {
+        int k = this.eidx[p];
+        int last = this.empt[this.ne - 1];
+        this.empt[k] = last; this.eidx[last] = k;
+        this.ne = this.ne - 1; this.eidx[p] = -1;
+    }
+    void AddEmpty(int p) { this.eidx[p] = this.ne; this.empt[this.ne] = p; this.ne = this.ne + 1; }
+
+    // 实气是否只剩 p 一口（扫描整块）
+    public bool OnlyLib(int g, int p) {
+        int s = g;
+        do {
+            for (int d = 0; d < 4; d = d + 1) {
+                int q = s + this.dirs[d];
+                if (this.col[q] == 0 && q != p) { return false; }
+            }
+            s = this.nxt[s];
+        } while (s != g);
+        return true;
+    }
+    // 统计实气（最多 cap 口），并返回其中一口
+    public int libOut;
+    public int Libs(int g, int cap) {
+        int cnt = 0; int s = g;
+        int a = -1; int b2 = -1; int c2 = -1;
+        do {
+            for (int d = 0; d < 4; d = d + 1) {
+                int q = s + this.dirs[d];
+                if (this.col[q] == 0 && q != a && q != b2 && q != c2) {
+                    cnt = cnt + 1;
+                    if (cnt == 1) { a = q; } else if (cnt == 2) { b2 = q; } else if (cnt == 3) { c2 = q; }
+                    if (cnt >= cap) { this.libOut = a; return cnt; }
+                }
+            }
+            s = this.nxt[s];
+        } while (s != g);
+        this.libOut = a;
+        return cnt;
+    }
+
+    public bool IsEye(int p, int c) {
+        for (int d = 0; d < 4; d = d + 1) { int q = p + this.dirs[d]; int v = this.col[q]; if (v != c && v != 3) { return false; } }
+        int bad = 0; int edge = 0;
+        int[] dg = new int[] { this.W + 1, this.W - 1, -this.W + 1, -this.W - 1 };
+        for (int d = 0; d < 4; d = d + 1) { int v = this.col[p + dg[d]]; if (v == 3) { edge = 1; } else if (v == 3 - c) { bad = bad + 1; } }
+        return bad + edge < 2;
+    }
+
+    public bool Legal(int p, int c) {
+        if (this.col[p] != 0 || p == this.ko) { return false; }
+        for (int d = 0; d < 4; d = d + 1) { if (this.col[p + this.dirs[d]] == 0) { return true; } }
+        for (int d = 0; d < 4; d = d + 1) {
+            int q = p + this.dirs[d];
+            int v = this.col[q];
+            if (v == 3) { continue; }
+            int g = this.grp[q];
+            if (v == c) { if (!this.OnlyLib(g, p)) { return true; } }
+            else if (this.OnlyLib(g, p)) { return true; }
+        }
+        return false;
+    }
+
+    // 不检查合法性，直接落子（toMove 方），返回提子数
+    public int Place(int p) {
+        int c = this.toMove; int o = 3 - c;
+        this.col[p] = c; this.grp[p] = p; this.nxt[p] = p; this.plib[p] = 0; this.gsize[p] = 1;
+        this.RemoveEmpty(p);
+        for (int d = 0; d < 4; d = d + 1) {
+            int q = p + this.dirs[d];
+            int v = this.col[q];
+            if (v == 0) { this.plib[p] = this.plib[p] + 1; }
+            else if (v == 1 || v == 2) { int g = this.grp[q]; this.plib[g] = this.plib[g] - 1; }
+        }
+        for (int d = 0; d < 4; d = d + 1) {
+            int q = p + this.dirs[d];
+            if (this.col[q] == c && this.grp[q] != this.grp[p]) { this.Merge(this.grp[p], this.grp[q]); }
+        }
+        int captured = 0; int capPt = -1;
+        for (int d = 0; d < 4; d = d + 1) {
+            int q = p + this.dirs[d];
+            if (this.col[q] == o && this.plib[this.grp[q]] == 0) {
+                int g = this.grp[q];
+                captured = captured + this.gsize[g];
+                capPt = q;
+                this.Remove(g);
+            }
+        }
+        this.ko = -1;
+        int mg = this.grp[p];
+        if (captured == 1 && this.gsize[mg] == 1 && this.plib[mg] == 1) { this.ko = capPt; }
+        this.lastMove = p;
+        this.toMove = o;
+        this.moveCount = this.moveCount + 1;
+        return captured;
+    }
+    public void Pass() { this.ko = -1; this.lastMove = 0; this.toMove = 3 - this.toMove; this.moveCount = this.moveCount + 1; }
+
+    void Merge(int a, int b) {
+        if (this.gsize[a] < this.gsize[b]) { int t = a; a = b; b = t; }
+        int s = b;
+        do { this.grp[s] = a; s = this.nxt[s]; } while (s != b);
+        int na = this.nxt[a]; this.nxt[a] = this.nxt[b]; this.nxt[b] = na;
+        this.plib[a] = this.plib[a] + this.plib[b];
+        this.gsize[a] = this.gsize[a] + this.gsize[b];
+    }
+    void Remove(int g) {
+        int s = g;
+        do { this.col[s] = 0; this.AddEmpty(s); s = this.nxt[s]; } while (s != g);
+        s = g;
+        do {
+            int nx = this.nxt[s];
+            for (int d = 0; d < 4; d = d + 1) {
+                int q = s + this.dirs[d];
+                int v = this.col[q];
+                if (v == 1 || v == 2) { int h = this.grp[q]; this.plib[h] = this.plib[h] + 1; }
+            }
+            this.grp[s] = s; this.nxt[s] = s;
+            s = nx;
+        } while (s != g);
+    }
+
+    // 数子：子 + 只与一方相邻的空点（随机对局终局时空点几乎都是眼）
+    public int ScoreBlack(out int[] own) {
+        own = null;
+        int b = 0; int w = 0;
+        for (int y = 0; y < this.n; y = y + 1) {
+            for (int x = 0; x < this.n; x = x + 1) {
+                int p = this.P(x, y);
+                int v = this.col[p];
+                if (v == 1) { b = b + 1; } else if (v == 2) { w = w + 1; }
+                else {
+                    bool nb = false; bool nw = false;
+                    for (int d = 0; d < 4; d = d + 1) { int q = this.col[p + this.dirs[d]]; if (q == 1) { nb = true; } else if (q == 2) { nw = true; } }
+                    if (nb && !nw) { b = b + 1; } else if (nw && !nb) { w = w + 1; }
+                }
+            }
+        }
+        return b - w;
+    }
+    public int Owner(int p) {
+        int v = this.col[p];
+        if (v == 1 || v == 2) { return v; }
+        bool nb = false; bool nw = false;
+        for (int d = 0; d < 4; d = d + 1) { int q = this.col[p + this.dirs[d]]; if (q == 1) { nb = true; } else if (q == 2) { nw = true; } }
+        if (nb && !nw) { return 1; }
+        if (nw && !nb) { return 2; }
+        return 0;
+    }
+}
+
+// MCTS（UCT + RAVE），随机对局带吃子/逃子/避自填眼策略
+public class WqMcts {
+    const int MAXN = 1000000;
+    int[] nMove; int[] nParent; int[] nChild; int[] nSib;
+    int[] nVis; double[] nWin; int[] rVis; double[] rWin;
+    bool[] nExp;
+    int nodes;
+    FastGo root; FastGo work;
+    KRng rng;
+    public double komi = 7.5;
+    public int playouts;
+    public double rootWin;
+    public int[] ownB;        // 每点黑方归属次数
+    public int ownN;
+    int[] amafCol;            // 随机对局中各点首次落子颜色
+    int[] seq;
+    public int lastBest;
+
+    public WqMcts(int seed) {
+        this.nMove = new int[MAXN]; this.nParent = new int[MAXN]; this.nChild = new int[MAXN]; this.nSib = new int[MAXN];
+        this.nVis = new int[MAXN]; this.nWin = new double[MAXN]; this.rVis = new int[MAXN]; this.rWin = new double[MAXN];
+        this.nExp = new bool[MAXN];
+        this.rng = new KRng(seed);
+    }
+    public void Seed(int s) { this.rng = new KRng(s); }
+
+    int NewNode(int mv, int parent) {
+        int i = this.nodes;
+        this.nodes = this.nodes + 1;
+        this.nMove[i] = mv; this.nParent[i] = parent; this.nChild[i] = -1; this.nSib[i] = -1;
+        this.nVis[i] = 0; this.nWin[i] = 0; this.rVis[i] = 0; this.rWin[i] = 0; this.nExp[i] = false;
+        return i;
+    }
+
+    // 先验：吃子/逃子/近处着法加分
+    double Prior(FastGo b, int p, out int pv) {
+        int c = b.toMove; int o = 3 - c;
+        double w = 0; pv = 0;
+        for (int d = 0; d < 4; d = d + 1) {
+            int q = p + b.dirs[d];
+            int v = b.col[q];
+            if (v == o) { int l = b.Libs(b.grp[q], 2); if (l == 1) { w = w + 8; pv = pv + 10; } }
+            else if (v == c) { int l = b.Libs(b.grp[q], 2); if (l == 1) { w = w + 5; pv = pv + 8; } }
+        }
+        int x = p % b.W - 1; int y = p / b.W - 1;
+        int edge = Math.Min(Math.Min(x, y), Math.Min(b.n - 1 - x, b.n - 1 - y));
+        if (edge == 0) { pv = pv - 3; } else if (edge == 2 || (b.n >= 13 && edge == 3)) { pv = pv + 2; }
+        if (b.lastMove > 0) {
+            int lx = b.lastMove % b.W - 1; int ly = b.lastMove / b.W - 1;
+            int dist = (int)(Math.Abs(lx - x) + Math.Abs(ly - y));
+            if (dist <= 2) { pv = pv + 3; }
+        }
+        // 自紧气
+        b.col[p] = c;
+        int mine = 0; bool selfAtari = false;
+        for (int d = 0; d < 4; d = d + 1) { if (b.col[p + b.dirs[d]] == 0) { mine = mine + 1; } }
+        b.col[p] = 0;
+        if (mine <= 1) {
+            selfAtari = true;
+            for (int d = 0; d < 4; d = d + 1) { int q = p + b.dirs[d]; if (b.col[q] == c && b.Libs(b.grp[q], 3) >= 3) { selfAtari = false; } if (b.col[q] == o && b.Libs(b.grp[q], 2) == 1) { selfAtari = false; } }
+        }
+        if (selfAtari) { pv = pv - 6; }
+        return w;
+    }
+
+    void Expand(int node, FastGo b) {
+        this.nExp[node] = true;
+        int c = b.toMove;
+        for (int k = 0; k < b.ne; k = k + 1) {
+            int p = b.empt[k];
+            if (b.IsEye(p, c) || !b.Legal(p, c)) { continue; }
+            if (this.nodes >= MAXN - 2) { return; }
+            int pv;
+            this.Prior(b, p, out pv);
+            int ch = this.NewNode(p, node);
+            // 用虚拟胜场作先验
+            int pri = 6 + Math.Max(-5, pv);
+            this.nVis[ch] = 0;
+            this.rVis[ch] = pri * 2; this.rWin[ch] = pri * 2 * (0.5 + Math.Max(-0.4, Math.Min(0.45, pv * 0.04)));
+            this.nSib[ch] = this.nChild[node]; this.nChild[node] = ch;
+        }
+        // 无着可走：虚手
+        if (this.nChild[node] < 0) { int ch = this.NewNode(0, node); this.nChild[node] = ch; }
+    }
+
+    int Select(int node) {
+        int best = -1; double bestV = -1e9;
+        int pv = this.nVis[node];
+        double lpv = Math.Log(pv + 1);
+        for (int ch = this.nChild[node]; ch >= 0; ch = this.nSib[ch]) {
+            double n = this.nVis[ch]; double rn = this.rVis[ch];
+            double q = n > 0 ? this.nWin[ch] / n : 0.5;
+            double rq = rn > 0 ? this.rWin[ch] / rn : 0.5;
+            double beta = rn / (rn + n + rn * n / 2500.0 + 0.0001);
+            double v = (1 - beta) * q + beta * rq + 0.35 * Math.Sqrt(lpv / (n + 1));
+            if (v > bestV) { bestV = v; best = ch; }
+        }
+        return best;
+    }
+
+    // 随机对局（策略：吃掉打吃之子 / 逃出被打吃之子 / 随机非填眼），返回黑胜与否
+    bool Playout(FastGo b, int maxMoves) {
+        int passes = 0;
+        int mv = 0;
+        while (passes < 2 && mv < maxMoves) {
+            mv = mv + 1;
+            int c = b.toMove;
+            int p = this.Policy(b);
+            if (p <= 0) { b.Pass(); passes = passes + 1; continue; }
+            passes = 0;
+            if (this.amafCol[p] == 0) { this.amafCol[p] = c; }
+            b.Place(p);
+        }
+        int[] dummy;
+        int s = b.ScoreBlack(out dummy);
+        if (this.ownB != null) {
+            for (int y = 0; y < b.n; y = y + 1) {
+                for (int x = 0; x < b.n; x = x + 1) {
+                    if (b.Owner(b.P(x, y)) == 1) { this.ownB[y * b.n + x] = this.ownB[y * b.n + x] + 1; }
+                    else if (b.Owner(b.P(x, y)) == 2) { this.ownB[y * b.n + x] = this.ownB[y * b.n + x] - 1; }
+                }
+            }
+            this.ownN = this.ownN + 1;
+        }
+        return s - this.komi > 0;
+    }
+    int Policy(FastGo b) {
+        int c = b.toMove; int o = 3 - c;
+        int lm = b.lastMove;
+        if (lm > 0 && b.col[lm] == o) {
+            // 吃：对方刚下的子所在块或其邻块只剩一气
+            int g = b.grp[lm];
+            if (b.Libs(g, 2) == 1) { int l = b.libOut; if (b.Legal(l, c)) { return l; } }
+            // 逃：我方被打吃的块
+            for (int d = 0; d < 4; d = d + 1) {
+                int q = lm + b.dirs[d];
+                if (b.col[q] == c) {
+                    int gg = b.grp[q];
+                    if (b.Libs(gg, 2) == 1) {
+                        int l = b.libOut;
+                        if (b.Legal(l, c)) {
+                            b.col[l] = c;
+                            int nl = 0; for (int e = 0; e < 4; e = e + 1) { if (b.col[l + b.dirs[e]] == 0) { nl = nl + 1; } }
+                            b.col[l] = 0;
+                            if (nl >= 2) { return l; }
+                        }
+                    }
+                }
+            }
+        }
+        int start = this.rng.Range(b.ne);
+        for (int k = 0; k < b.ne; k = k + 1) {
+            int p = b.empt[(start + k) % b.ne];
+            if (b.IsEye(p, c)) { continue; }
+            if (!b.Legal(p, c)) { continue; }
+            // 避免单子以外的自紧气（简化：落下后无空邻且非提子则跳过）
+            int lib = 0; for (int e = 0; e < 4; e = e + 1) { if (b.col[p + b.dirs[e]] == 0) { lib = lib + 1; } }
+            if (lib == 0) {
+                bool good = false;
+                for (int e = 0; e < 4; e = e + 1) {
+                    int q = p + b.dirs[e];
+                    if (b.col[q] == o && b.OnlyLib(b.grp[q], p)) { good = true; }
+                    if (b.col[q] == c && b.Libs(b.grp[q], 3) >= 3) { good = true; }
+                }
+                if (!good) { continue; }
+            }
+            return p;
+        }
+        return 0;
+    }
+
+    public void Init(GoBoard g) {
+        this.root = new FastGo(g.n);
+        this.root.LoadFrom(g);
+        this.work = new FastGo(g.n);
+        this.nodes = 0;
+        this.NewNode(-1, -1);
+        int sz = this.root.W * this.root.W;
+        this.amafCol = new int[sz];
+        this.seq = new int[1024];
+        this.ownB = new int[g.n * g.n];
+        this.ownN = 0;
+        this.playouts = 0;
+    }
+
+    public void RunOne() {
+        FastGo b = this.work;
+        b.CopyFrom(this.root);
+        for (int i = 0; i < this.amafCol.Length; i = i + 1) { this.amafCol[i] = 0; }
+        int node = 0;
+        int depth = 0;
+        while (this.nExp[node] && this.nChild[node] >= 0) {
+            int ch = this.Select(node);
+            int mv = this.nMove[ch];
+            if (mv > 0) { if (this.amafCol[mv] == 0) { this.amafCol[mv] = b.toMove; } b.Place(mv); } else { b.Pass(); }
+            this.seq[depth] = ch; depth = depth + 1;
+            node = ch;
+            if (depth > 1000) { break; }
+        }
+        if (!this.nExp[node] && (this.nVis[node] >= 8 || node == 0)) {
+            this.Expand(node, b);
+            if (this.nChild[node] >= 0) {
+                int ch = this.Select(node);
+                int mv = this.nMove[ch];
+                if (mv > 0) { if (this.amafCol[mv] == 0) { this.amafCol[mv] = b.toMove; } b.Place(mv); } else { b.Pass(); }
+                this.seq[depth] = ch; depth = depth + 1;
+            }
+        }
+        bool blackWin = this.Playout(b, b.n * b.n * 3);
+        this.playouts = this.playouts + 1;
+        // 回传：节点的胜负以「走这步的一方」计
+        this.nVis[0] = this.nVis[0] + 1;
+        for (int k = 0; k < depth; k = k + 1) {
+            int ch = this.seq[k];
+            int par = this.nParent[ch];
+            // 走这步的一方 = 父节点局面的行棋方：根的行棋方在偶数层
+            int mover = (k % 2 == 0) ? this.root.toMove : 3 - this.root.toMove;
+            double r = (mover == 1) == blackWin ? 1.0 : 0.0;
+            this.nVis[ch] = this.nVis[ch] + 1; this.nWin[ch] = this.nWin[ch] + r;
+            // RAVE：兄弟节点中，该方在随机对局里也下过的点
+            for (int s = this.nChild[par]; s >= 0; s = this.nSib[s]) {
+                int m = this.nMove[s];
+                if (m > 0 && this.amafCol[m] == mover) { this.rVis[s] = this.rVis[s] + 1; this.rWin[s] = this.rWin[s] + r; }
+            }
+        }
+    }
+
+    // 返回最佳着（GoBoard 下标，-1 = 虚手）
+    public int Search(GoBoard g, int maxPlayouts, int ms) {
+        this.Init(g);
+        long deadline = DateTime.GetCurrentUnixMilliseconds() + ms;
+        for (int i = 0; i < maxPlayouts; i = i + 1) {
+            this.RunOne();
+            if ((i & 63) == 0 && DateTime.GetCurrentUnixMilliseconds() > deadline) { break; }
+            if (this.nodes >= MAXN - 500) { break; }
+        }
+        int best = -1; int bv = -1;
+        for (int ch = this.nChild[0]; ch >= 0; ch = this.nSib[ch]) {
+            if (this.nVis[ch] > bv) { bv = this.nVis[ch]; best = ch; }
+        }
+        if (best < 0) { this.rootWin = 0.5; return -1; }
+        this.rootWin = this.nVis[best] > 0 ? this.nWin[best] / this.nVis[best] : 0.5;
+        int mv = this.nMove[best];
+        this.lastBest = mv;
+        return mv > 0 ? this.root.ToIdx(mv) : -1;
+    }
+    // 根节点某着（GoBoard 下标）的统计：胜率与访问数
+    public double ChildW(int gi, out int visits) {
+        visits = 0;
+        int p = gi < 0 ? 0 : this.root.FromIdx(gi);
+        for (int ch = this.nChild[0]; ch >= 0; ch = this.nSib[ch]) {
+            if (this.nMove[ch] == p) { visits = this.nVis[ch]; return visits > 0 ? this.nWin[ch] / visits : 0; }
+        }
+        return 0;
+    }
+    // 只做随机对局估计归属（形势判断 / 终局死子）
+    public double Estimate(GoBoard g, int n) {
+        this.Init(g);
+        int bw = 0;
+        for (int i = 0; i < n; i = i + 1) {
+            this.work.CopyFrom(this.root);
+            for (int k = 0; k < this.amafCol.Length; k = k + 1) { this.amafCol[k] = 0; }
+            if (this.Playout(this.work, g.n * g.n * 3)) { bw = bw + 1; }
+        }
+        return bw / (double)Math.Max(1, n);
+    }
+    // 某点的归属（-1..1，正为黑）
+    public double Own(int i) { return this.ownN == 0 ? 0 : this.ownB[i] / (double)this.ownN; }
+}
+
+// 档位
+public class WqTiers {
+    public static string[] Names = new string[] { "入门", "初级", "中级", "高级", "业余高段", "棋圣" };
+    public static string[] Desc = new string[] { "刚学会规则，常常送吃", "会吃子逃子，不懂大局", "千次推演，懂得做眼", "五千次推演，攻守有度", "两万次推演，计算扎实", "全力推演，最强棋力" };
+    public static string Name(int i) { string[] t = new string[] { Tr.T("tier.0", "入门"), Tr.T("tier.1", "初级"), Tr.T("tier.2", "中级"), Tr.T("tier.3", "高级"), Tr.T("tier.4", "业余高段"), Tr.T("tier.5", "棋圣") }; return t[i]; }
+    public static string Description(int i) {
+        string[] t = new string[] { Tr.T("tier.0.desc", "刚学会规则，常常送吃"), Tr.T("tier.1.desc", "会吃子逃子，不懂大局"), Tr.T("tier.2.desc", "千次推演，懂得做眼"),
+            Tr.T("tier.3.desc", "五千次推演，攻守有度"), Tr.T("tier.4.desc", "两万次推演，计算扎实"), Tr.T("tier.5.desc", "全力推演，最强棋力") };
+        return t[i];
+    }
+    public static int[] Playouts = new int[] { 0, 0, 1200, 5000, 20000, 80000 };
+    public static int[] Ms = new int[] { 0, 0, 600, 1200, 2200, 4000 };
+    public static double timeScale = 1.0;
+
+    public static int Move(WqMcts m, GoBoard b, int t, KRng rng) {
+        if (t <= 1) { return GoAi.Choose(b, t == 0 ? 0 : 1, rng); }
+        int scale = b.n == 9 ? 1 : (b.n == 13 ? 2 : 3);
+        int po = WqTiers.Playouts[t];
+        int ms = (int)(WqTiers.Ms[t] * WqTiers.timeScale * (b.n == 9 ? 1.0 : 1.5));
+        return m.Search(b, po / scale + 200, ms);
+    }
+}
+
+// 电脑决策：落子 / 虚手(-1) / 认输(-2)；终局点目（借随机对局判死子）
+public class WqBrain {
+    public static int Decide(GoBoard b, int tier, WqMcts m, KRng rng) {
+        int n = b.n;
+        int last = b.history.Count > 0 ? b.history[b.history.Count - 1] : 0;
+        int me = b.toMove;
+        if (b.history.Count < 2 && tier >= 2) {
+            // 开局：9 路天元或小目一带，避免浪费推演
+        }
+        if (tier <= 1) {
+            if (last == -1 && b.history.Count > n * 2) {
+                double sc = WqBrain.Score(b, m, 120, null);
+                if ((me == 1) == (sc > 0)) { return -1; }
+            }
+            return GoAi.Choose(b, tier == 0 ? 0 : 1, rng);
+        }
+        int mv = WqTiers.Move(m, b, tier, rng);
+        double win = m.rootWin;   // 走这步一方（me）的胜率
+        if (b.history.Count > n * 2 && win < 0.04) { return -2; }
+        if (mv >= 0) {
+            double own = m.Own(mv);
+            double mine = me == 1 ? own : -own;
+            if (mine > 0.85 && b.history.Count > n * 2) {
+                // 落在已稳的自家地里：视为收官结束，除非是吃子/救子
+                if (!WqBrain.Urgent(b, mv)) { mv = -1; }
+            }
+        }
+        if (mv < 0 && last != -1 && win < 0.5 && b.history.Count < n * n) { return mv; }
+        return mv;
+    }
+    static bool Urgent(GoBoard b, int i) {
+        List<int> nb = new List<int>(); List<int> st = new List<int>();
+        b.Neighbors(i, nb);
+        for (int k = 0; k < nb.Count; k = k + 1) {
+            int t = nb[k];
+            if (b.c[t] != 0 && b.Group(t, st, null) <= 2) { return true; }
+        }
+        return false;
+    }
+    // 黑减白（含贴目），dead 输出死子标记
+    public static double Score(GoBoard b, WqMcts m, int playouts, bool[] dead) {
+        m.Estimate(b, playouts);
+        GoBoard g = b.Clone();
+        int N = b.n * b.n;
+        for (int i = 0; i < N; i = i + 1) {
+            if (g.c[i] == 0) { continue; }
+            double o = m.Own(i);
+            bool d = (g.c[i] == 1 && o < -0.5) || (g.c[i] == 2 && o > 0.5);
+            if (dead != null) { dead[i] = d; }
+            if (d) { g.c[i] = 0; }
+        }
+        // 空点：按归属估计（中立点不计）
+        int bs = 0; int ws = 0;
+        int[] t = g.Territory();
+        for (int i = 0; i < N; i = i + 1) {
+            int v = t[i];
+            if (v == 0 && g.c[i] == 0) { double o = m.Own(i); if (o > 0.6) { v = 1; } else if (o < -0.6) { v = 2; } }
+            if (v == 1) { bs = bs + 1; } else if (v == 2) { ws = ws + 1; }
+        }
+        return bs - ws - 7.5;
+    }
+}

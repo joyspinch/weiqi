@@ -1,0 +1,240 @@
+using System;
+using System.Collections.Generic;
+using Kit;
+
+namespace Wq;
+
+// 死活 / 吃子题求解器：只在指定区域内落子（可虚手），带置换表。
+// 攻方胜 = 目标块被提；守方胜 = 目标块无条件活（Benson）、气数达到逃出线、双方连续虚手或到达深度上限。
+public class TB {
+    public int n;
+    public int[] c;
+    public int ko = -1;
+    public int toMove = 1;
+    public TB(int n) { this.n = n; this.c = new int[n * n]; }
+    public TB Copy() { TB b = new TB(this.n); for (int i = 0; i < this.c.Length; i = i + 1) { b.c[i] = this.c[i]; } b.ko = this.ko; b.toMove = this.toMove; return b; }
+    public static TB From(GoBoard g) { TB b = new TB(g.n); for (int i = 0; i < g.n * g.n; i = i + 1) { b.c[i] = g.c[i]; } b.ko = g.ko; b.toMove = g.toMove; return b; }
+    public int Nb(int i, int d) {
+        int x = i % this.n; int y = i / this.n;
+        if (d == 0) { return x > 0 ? i - 1 : -1; }
+        if (d == 1) { return x < this.n - 1 ? i + 1 : -1; }
+        if (d == 2) { return y > 0 ? i - this.n : -1; }
+        return y < this.n - 1 ? i + this.n : -1;
+    }
+    // 块与气数
+    public int Libs(int i, List<int> stones) {
+        int col = this.c[i];
+        int[] mark = new int[this.n * this.n];
+        List<int> st = new List<int>();
+        st.Add(i); mark[i] = 1;
+        int libs = 0;
+        if (stones != null) { stones.Clear(); }
+        int k = 0;
+        while (k < st.Count) {
+            int s = st[k]; k = k + 1;
+            if (stones != null) { stones.Add(s); }
+            for (int d = 0; d < 4; d = d + 1) {
+                int t = this.Nb(s, d);
+                if (t < 0 || mark[t] != 0) { continue; }
+                if (this.c[t] == col) { mark[t] = 1; st.Add(t); }
+                else if (this.c[t] == 0) { mark[t] = 2; libs = libs + 1; }
+            }
+        }
+        return libs;
+    }
+    // 落子（含合法性），返回 false 表示非法
+    public bool Play(int i) {
+        if (i < 0) { this.ko = -1; this.toMove = 3 - this.toMove; return true; }
+        if (this.c[i] != 0 || i == this.ko) { return false; }
+        int col = this.toMove; int opp = 3 - col;
+        this.c[i] = col;
+        int captured = 0; int capPt = -1;
+        List<int> st = new List<int>();
+        for (int d = 0; d < 4; d = d + 1) {
+            int t = this.Nb(i, d);
+            if (t < 0 || this.c[t] != opp) { continue; }
+            if (this.Libs(t, st) == 0) {
+                for (int k = 0; k < st.Count; k = k + 1) { this.c[st[k]] = 0; }
+                captured = captured + st.Count; capPt = st[0];
+            }
+        }
+        int my = this.Libs(i, st);
+        if (my == 0) { this.c[i] = 0; return false; }
+        this.ko = (captured == 1 && st.Count == 1 && my == 1) ? capPt : -1;
+        this.toMove = opp;
+        return true;
+    }
+
+    // Benson：返回 col 方无条件活的点标记
+    public bool[] Benson(int col) {
+        int N = this.n * this.n;
+        int[] chain = new int[N];
+        for (int i = 0; i < N; i = i + 1) { chain[i] = -1; }
+        int nc = 0;
+        for (int i = 0; i < N; i = i + 1) {
+            if (this.c[i] != col || chain[i] >= 0) { continue; }
+            List<int> st = new List<int>(); st.Add(i); chain[i] = nc;
+            int k = 0;
+            while (k < st.Count) { int s = st[k]; k = k + 1; for (int d = 0; d < 4; d = d + 1) { int t = this.Nb(s, d); if (t >= 0 && this.c[t] == col && chain[t] < 0) { chain[t] = nc; st.Add(t); } } }
+            nc = nc + 1;
+        }
+        int[] region = new int[N];
+        for (int i = 0; i < N; i = i + 1) { region[i] = -1; }
+        int nr = 0;
+        List<List<int>> regCells = new List<List<int>>();
+        for (int i = 0; i < N; i = i + 1) {
+            if (this.c[i] == col || region[i] >= 0) { continue; }
+            List<int> st = new List<int>(); st.Add(i); region[i] = nr;
+            int k = 0;
+            while (k < st.Count) { int s = st[k]; k = k + 1; for (int d = 0; d < 4; d = d + 1) { int t = this.Nb(s, d); if (t >= 0 && this.c[t] != col && region[t] < 0) { region[t] = nr; st.Add(t); } } }
+            regCells.Add(st);
+            nr = nr + 1;
+        }
+        // 区域邻接的块；区域对块是否「要害」（区域内每个空点都是该块的气）
+        bool[] alive = new bool[nc];
+        for (int i = 0; i < nc; i = i + 1) { alive[i] = true; }
+        bool[] regOk = new bool[nr];
+        for (int r = 0; r < nr; r = r + 1) { regOk[r] = true; }
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            // 区域若与已死块相邻则失效
+            for (int r = 0; r < nr; r = r + 1) {
+                if (!regOk[r]) { continue; }
+                List<int> cells = regCells[r];
+                for (int k = 0; k < cells.Count && regOk[r]; k = k + 1) {
+                    for (int d = 0; d < 4; d = d + 1) { int t = this.Nb(cells[k], d); if (t >= 0 && this.c[t] == col && !alive[chain[t]]) { regOk[r] = false; changed = true; break; } }
+                }
+            }
+            for (int ch = 0; ch < nc; ch = ch + 1) {
+                if (!alive[ch]) { continue; }
+                int vital = 0;
+                for (int r = 0; r < nr && vital < 2; r = r + 1) {
+                    if (!regOk[r]) { continue; }
+                    List<int> cells = regCells[r];
+                    bool touches = false; bool allLib = true;
+                    for (int k = 0; k < cells.Count; k = k + 1) {
+                        int s = cells[k];
+                        bool adj = false;
+                        for (int d = 0; d < 4; d = d + 1) { int t = this.Nb(s, d); if (t >= 0 && this.c[t] == col && chain[t] == ch) { adj = true; } }
+                        if (adj) { touches = true; }
+                        if (this.c[s] == 0 && !adj) { allLib = false; break; }
+                    }
+                    if (touches && allLib) { vital = vital + 1; }
+                }
+                if (vital < 2) { alive[ch] = false; changed = true; }
+            }
+        }
+        bool[] res = new bool[N];
+        for (int i = 0; i < N; i = i + 1) { res[i] = this.c[i] == col && alive[chain[i]]; }
+        return res;
+    }
+}
+
+public class Tsume {
+    public int n;
+    public List<int> region;
+    public int target;
+    public int defender;
+    public int escape = 99;
+    public int maxDepth = 24;
+    public int capHits;
+    public int nodes;
+    public int nodeLimit = 3000000;
+    const int HN = 1 << 20;
+    long[] hk; int[] hv;
+    static long[] zob;
+
+    public Tsume(int n, List<int> region, int target, int defender) {
+        this.n = n; this.region = region; this.target = target; this.defender = defender;
+        this.hk = new long[HN]; this.hv = new int[HN];
+        if (Tsume.zob == null) {
+            Tsume.zob = new long[3 * 19 * 19 + 400];
+            KRng r = new KRng(424242);
+            for (int i = 0; i < Tsume.zob.Length; i = i + 1) { Tsume.zob[i] = ((long)r.Next() << 33) ^ ((long)r.Next() << 12) ^ (long)r.Next(); }
+        }
+    }
+    long Hash(TB b, int passes) {
+        long h = 0;
+        for (int i = 0; i < b.c.Length; i = i + 1) { if (b.c[i] != 0) { h = h ^ Tsume.zob[b.c[i] * 361 + i]; } }
+        h = h ^ Tsume.zob[1083 + (b.ko + 1) % 300] ^ ((long)b.toMove * 7919L) ^ ((long)passes * 104729L);
+        return h;
+    }
+    // 1 攻方胜 / 0 守方胜（终局判断），-1 未定
+    public int Terminal(TB b, int passes) {
+        if (b.c[this.target] != this.defender) { return 1; }
+        if (this.escape < 99) {
+            if (b.Libs(this.target, null) >= this.escape) { return 0; }
+        } else {
+            bool[] al = b.Benson(this.defender);
+            if (al[this.target]) { return 0; }
+        }
+        if (passes >= 2) { return 0; }
+        return -1;
+    }
+    // 返回 1 攻方胜，0 守方胜
+    public int Solve(TB b, int depth, int passes) {
+        this.nodes = this.nodes + 1;
+        int t = this.Terminal(b, passes);
+        if (t >= 0) { return t; }
+        if (depth <= 0 || this.nodes > this.nodeLimit) { this.capHits = this.capHits + 1; return 0; }
+        long h = this.Hash(b, passes);
+        int slot = (int)(h & (long)(HN - 1));
+        if (this.hk[slot] == h) {
+            int v = this.hv[slot];
+            int res = v & 1; int d0 = v >> 1;
+            if (res == 1 && depth >= d0) { return 1; }
+            if (res == 0 && depth <= d0) { return 0; }
+        }
+        bool att = b.toMove != this.defender;
+        int result = att ? 0 : 1;
+        for (int k = 0; k <= this.region.Count; k = k + 1) {
+            int mv = k < this.region.Count ? this.region[k] : -1;
+            if (mv >= 0 && b.c[mv] != 0) { continue; }
+            TB nb = b.Copy();
+            if (!nb.Play(mv)) { continue; }
+            int r = this.Solve(nb, depth - 1, mv < 0 ? passes + 1 : 0);
+            if (att && r == 1) { result = 1; break; }
+            if (!att && r == 0) { result = 0; break; }
+        }
+        this.hk[slot] = h; this.hv[slot] = (depth << 1) | result;
+        return result;
+    }
+    // 行棋方的所有致胜首着（-1 表示虚手）
+    public List<int> WinningMoves(TB b) {
+        List<int> res = new List<int>();
+        bool att = b.toMove != this.defender;
+        for (int k = 0; k <= this.region.Count; k = k + 1) {
+            int mv = k < this.region.Count ? this.region[k] : -1;
+            if (mv >= 0 && b.c[mv] != 0) { continue; }
+            TB nb = b.Copy();
+            if (!nb.Play(mv)) { continue; }
+            int r = this.Solve(nb, this.maxDepth - 1, mv < 0 ? 1 : 0);
+            if ((att && r == 1) || (!att && r == 0)) { res.Add(mv); }
+        }
+        return res;
+    }
+    // 行棋方是否必胜
+    public bool Wins(TB b, int passes) {
+        int r = this.Solve(b, this.maxDepth, passes);
+        bool att = b.toMove != this.defender;
+        return att ? r == 1 : r == 0;
+    }
+    // 输方的最顽强应着：使对方致胜着最少；若有致胜着则直接返回
+    public int Resist(TB b) {
+        List<int> win = this.WinningMoves(b);
+        if (win.Count > 0) { return win[0]; }
+        int best = -2; int bestN = 999;
+        for (int k = 0; k <= this.region.Count; k = k + 1) {
+            int mv = k < this.region.Count ? this.region[k] : -1;
+            if (mv >= 0 && b.c[mv] != 0) { continue; }
+            TB nb = b.Copy();
+            if (!nb.Play(mv)) { continue; }
+            if (this.Terminal(nb, mv < 0 ? 1 : 0) >= 0) { if (best == -2) { best = mv; bestN = 998; } continue; }
+            int cnt = this.WinningMoves(nb).Count;
+            if (mv < 0) { cnt = cnt + 1; }   // 同等时不愿虚手
+            if (cnt < bestN) { bestN = cnt; best = mv; }
+        }
+        return best == -2 ? -1 : best;
+    }
+}

@@ -1,0 +1,145 @@
+using System;
+using System.Collections.Generic;
+using Kit;
+
+// 棋盘与棋子美术（多套可解锁样式）。视图支持裁剪（死活题放大显示局部）。
+public class WqArt {
+    public static int boardStyle;
+    public static int stoneStyle;
+    public static string[] BoardNames = new string[] { "榧木", "湘竹", "青石", "夜墨" };
+    public static string[] StoneNames = new string[] { "蛤碁石", "云子", "翡翠", "琉璃" };
+    public static string BoardName(int i) { string[] t = new string[] { Tr.T("style.board0", "榧木"), Tr.T("style.board1", "湘竹"), Tr.T("style.board2", "青石"), Tr.T("style.board3", "夜墨") }; return t[i]; }
+    public static string StoneName(int i) { string[] t = new string[] { Tr.T("style.stone0", "蛤碁石"), Tr.T("style.stone1", "云子"), Tr.T("style.stone2", "翡翠"), Tr.T("style.stone3", "琉璃") }; return t[i]; }
+
+    // 当前视图
+    public static int n = 9;
+    public static int vx0; public static int vy0; public static int vw = 9; public static int vh = 9;
+    public static double ox = 236; public static double oy = 92; public static double cell = 60;
+
+    public static void SetView(int n, int vx0, int vy0, int vw, int vh, double cx, double cy, double span) {
+        WqArt.n = n; WqArt.vx0 = vx0; WqArt.vy0 = vy0; WqArt.vw = vw; WqArt.vh = vh;
+        int m = Math.Max(vw, vh);
+        WqArt.cell = span / Math.Max(1, m - 1 + 0.0001);
+        if (m <= 1) { WqArt.cell = span; }
+        WqArt.ox = cx - (vw - 1) * WqArt.cell / 2;
+        WqArt.oy = cy - (vh - 1) * WqArt.cell / 2;
+    }
+    public static double PX(int i) { return WqArt.ox + (i % WqArt.n - WqArt.vx0) * WqArt.cell; }
+    public static double PY(int i) { return WqArt.oy + (i / WqArt.n - WqArt.vy0) * WqArt.cell; }
+    public static bool InView(int i) { int x = i % WqArt.n; int y = i / WqArt.n; return x >= WqArt.vx0 && x < WqArt.vx0 + WqArt.vw && y >= WqArt.vy0 && y < WqArt.vy0 + WqArt.vh; }
+    public static int Pick(double mx, double my) {
+        int gx = (int)Math.Round((mx - WqArt.ox) / WqArt.cell) + WqArt.vx0;
+        int gy = (int)Math.Round((my - WqArt.oy) / WqArt.cell) + WqArt.vy0;
+        if (gx < WqArt.vx0 || gy < WqArt.vy0 || gx >= WqArt.vx0 + WqArt.vw || gy >= WqArt.vy0 + WqArt.vh) { return -1; }
+        double cx = WqArt.ox + (gx - WqArt.vx0) * WqArt.cell; double cy = WqArt.oy + (gy - WqArt.vy0) * WqArt.cell;
+        if (Math.Abs(mx - cx) > WqArt.cell * 0.5 || Math.Abs(my - cy) > WqArt.cell * 0.5) { return -1; }
+        return gy * WqArt.n + gx;
+    }
+
+    public static int LineCol() {
+        int s = WqArt.boardStyle;
+        return s == 0 ? 0xFF3A2814 : (s == 1 ? 0xFF2E3A1A : (s == 2 ? 0xFF1E2628 : 0xFFD8B870));
+    }
+
+    public static void Board(double t, bool coords) {
+        int s = WqArt.boardStyle;
+        int top = s == 0 ? 0xFFEBC985 : (s == 1 ? 0xFFD8D29A : (s == 2 ? 0xFFA8B2B0 : 0xFF2A2430));
+        int bot = s == 0 ? 0xFFD6A85E : (s == 1 ? 0xFFBEB676 : (s == 2 ? 0xFF7E8A88 : 0xFF16121A));
+        int rim = s == 0 ? 0xFF7A5428 : (s == 1 ? 0xFF5E6A30 : (s == 2 ? 0xFF3A4446 : 0xFF8A6A30));
+        double c = WqArt.cell;
+        double pad = Math.Max(30, Math.Min(c * 0.75, 46));
+        double x0 = WqArt.ox - pad; double y0 = WqArt.oy - pad;
+        double w = (WqArt.vw - 1) * c + pad * 2; double h = (WqArt.vh - 1) * c + pad * 2;
+        G.Shadow(x0, y0 + 10, w, h, 14, 30, 0xD0000000);
+        G.RRect(x0 - 5, y0 - 5, w + 10, h + 10, 18, G.Lerp(rim, 0xFF000000, 0.4));
+        G.RGrad(x0 - 2, y0 - 2, w + 4, h + 4, 16, G.Lerp(rim, 0xFFFFFFFF, 0.15), rim);
+        G.RGrad(x0, y0, w, h, 12, top, bot);
+        if (s == 0 || s == 3) {
+            for (int i = 0; i < 26; i = i + 1) {
+                double yy = y0 + 8 + i * (h - 16) / 26.0 + Math.Sin(i * 1.9) * 3;
+                G.Line(x0 + 6, yy, x0 + w - 6, yy + Math.Sin(i * 0.8) * 6, s == 0 ? 0x12000000 : 0x10FFFFFF, 2);
+            }
+        } else if (s == 1) {
+            for (int i = 0; i < 14; i = i + 1) {
+                double xx = x0 + 6 + i * (w - 12) / 14.0;
+                G.Line(xx, y0 + 4, xx, y0 + h - 4, 0x14000000, 1.5);
+                for (int k = 0; k < 4; k = k + 1) { G.Line(xx - 6, y0 + 30 + k * h / 4 + i * 7 % 40, xx + 6, y0 + 30 + k * h / 4 + i * 7 % 40, 0x18000000, 2); }
+            }
+        } else {
+            for (int i = 0; i < 16; i = i + 1) { G.Glow(x0 + (i * 131 % (int)w), y0 + (i * 71 % (int)h), 10 + i % 4 * 4, 0x06000000, 90); }
+        }
+        G.RStroke(x0, y0, w, h, 12, G.Lerp(rim, 0xFF000000, 0.2), 1.5);
+        int ln = WqArt.LineCol();
+        int n2 = WqArt.n;
+        for (int k = 0; k < WqArt.vh; k = k + 1) {
+            int gy = WqArt.vy0 + k;
+            double yy = WqArt.oy + k * c;
+            double xa = WqArt.ox - (WqArt.vx0 > 0 ? c * 0.5 : 0);
+            double xb = WqArt.ox + (WqArt.vw - 1) * c + (WqArt.vx0 + WqArt.vw < n2 ? c * 0.5 : 0);
+            G.Line(xa, yy, xb, yy, ln, gy == 0 || gy == n2 - 1 ? 2.2 : 1.2);
+        }
+        for (int k = 0; k < WqArt.vw; k = k + 1) {
+            int gx = WqArt.vx0 + k;
+            double xx = WqArt.ox + k * c;
+            double ya = WqArt.oy - (WqArt.vy0 > 0 ? c * 0.5 : 0);
+            double yb = WqArt.oy + (WqArt.vh - 1) * c + (WqArt.vy0 + WqArt.vh < n2 ? c * 0.5 : 0);
+            G.Line(xx, ya, xx, yb, ln, gx == 0 || gx == n2 - 1 ? 2.2 : 1.2);
+        }
+        // 星位
+        List<int> st = new List<int>();
+        if (n2 == 9) { st.Add(2); st.Add(6); } else if (n2 == 13) { st.Add(3); st.Add(9); } else if (n2 == 19) { st.Add(3); st.Add(9); st.Add(15); }
+        int mid = n2 / 2;
+        for (int a = 0; a < st.Count; a = a + 1) { for (int b = 0; b < st.Count; b = b + 1) { WqArt.Star(st[a], st[b], ln); } }
+        if (n2 >= 9 && n2 % 2 == 1) { WqArt.Star(mid, mid, ln); }
+        if (coords) {
+            int cc = G.A(ln, 0.65);
+            string letters = "ABCDEFGHJKLMNOPQRST";
+            for (int k = 0; k < WqArt.vw; k = k + 1) {
+                int gx = WqArt.vx0 + k;
+                G.TextC(WqArt.ox + k * c, y0 + pad * 0.42, letters.Substring(gx, 1), cc, Math.Min(13, c * 0.4), false);
+            }
+            for (int k = 0; k < WqArt.vh; k = k + 1) {
+                int gy = WqArt.vy0 + k;
+                G.TextC(x0 + pad * 0.42, WqArt.oy + k * c, Convert.ToString(n2 - gy), cc, Math.Min(13, c * 0.4), false);
+            }
+        }
+    }
+    static void Star(int x, int y, int ln) {
+        int i = y * WqArt.n + x;
+        if (!WqArt.InView(i)) { return; }
+        G.Circle(WqArt.PX(i), WqArt.PY(i), Math.Max(2.5, WqArt.cell * 0.09), ln);
+    }
+
+    public static void Stone(double cx, double cy, double r, int col, double a) {
+        int s = WqArt.stoneStyle;
+        G.Circle(cx + r * 0.08, cy + r * 0.16, r, G.A(0x70000000, a));
+        if (col == 1) {
+            int base0 = s == 0 ? 0xFF16181B : (s == 1 ? 0xFF14201C : (s == 2 ? 0xFF0E2A1E : 0xFF101836));
+            int hi = s == 0 ? 0xFF6E7884 : (s == 1 ? 0xFF4A7A68 : (s == 2 ? 0xFF3AA078 : 0xFF5A78E0));
+            G.Circle(cx, cy, r, G.A(base0, a));
+            G.Glow(cx - r * 0.32, cy - r * 0.38, r * 0.8, G.A(hi, a), s == 3 ? 170 : 130);
+            G.Circle(cx - r * 0.38, cy - r * 0.42, r * 0.12, G.A(0x60FFFFFF, a));
+        } else {
+            int base0 = s == 0 ? 0xFFEDEAE2 : (s == 1 ? 0xFFF2E8D2 : (s == 2 ? 0xFFD6EEDC : 0xFFF0F2FA));
+            int sh = s == 0 ? 0xFFC8C2B6 : (s == 1 ? 0xFFD6C8A8 : (s == 2 ? 0xFFA8CCB4 : 0xFFC8CCE8));
+            G.Circle(cx, cy, r, G.A(sh, a));
+            G.Circle(cx - r * 0.05, cy - r * 0.07, r * 0.93, G.A(base0, a));
+            G.Glow(cx - r * 0.28, cy - r * 0.34, r * 0.8, G.A(0xFFFFFFFF, a), 200);
+            if (s == 0) {
+                for (int k = -2; k <= 2; k = k + 1) { G.Line(cx - r * 0.75, cy + k * r * 0.22, cx + r * 0.75, cy + k * r * 0.22 + r * 0.06, G.A(0x10000000, a), 1); }
+            }
+            G.Ring(cx, cy, r, G.A(0x38000000, a), 1);
+        }
+    }
+}
+
+// 段落排版：用 Platform.TextFit（泰文按空格分词、中日文避头尾），放不下先缩字号
+public class WqText {
+    public static double Para(double x, double y, double maxW, double maxH, string s, int col, double size) {
+        Platform.FitResult r = Platform.TextFit.Fit(s, maxW, maxH, size, 10, G.Measure);
+        double lh = r.lineHeight;
+        double yy = y;
+        for (int i = 0; i < r.lines.Count; i = i + 1) { G.Text(x, yy, r.lines[i], col, r.size, false); yy = yy + lh; }
+        return yy;
+    }
+}

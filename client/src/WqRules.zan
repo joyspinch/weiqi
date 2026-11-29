@@ -1,0 +1,278 @@
+using System;
+using System.Collections.Generic;
+using Kit;
+
+namespace Wq;
+
+// 围棋规则：任意路数，提子、打劫（单劫）、禁自杀；数子法计分。
+public class GoBoard {
+    public int n;
+    public int[] c;          // 0 空 1 黑 2 白
+    public int toMove = 1;
+    public int ko = -1;      // 禁着点（劫）
+    public int passes;
+    public int capB;         // 黑提白子数
+    public int capW;
+    public List<int> history;  // 着点（-1 = 虚手）
+    int[] mark; int stamp;
+
+    public GoBoard(int n) {
+        this.n = n; this.c = new int[n * n];
+        this.history = new List<int>();
+        this.mark = new int[n * n];
+    }
+    public GoBoard Clone() {
+        GoBoard b = new GoBoard(this.n);
+        for (int i = 0; i < this.n * this.n; i = i + 1) { b.c[i] = this.c[i]; }
+        b.toMove = this.toMove; b.ko = this.ko; b.passes = this.passes; b.capB = this.capB; b.capW = this.capW;
+        for (int i = 0; i < this.history.Count; i = i + 1) { b.history.Add(this.history[i]); }
+        return b;
+    }
+
+    public void Neighbors(int i, List<int> outl) {
+        outl.Clear();
+        int x = i % this.n; int y = i / this.n;
+        if (x > 0) { outl.Add(i - 1); }
+        if (x < this.n - 1) { outl.Add(i + 1); }
+        if (y > 0) { outl.Add(i - this.n); }
+        if (y < this.n - 1) { outl.Add(i + this.n); }
+    }
+
+    // 收集 i 所在块，返回气数；stones 输出棋子，libs 输出气点（可为 null）
+    public int Group(int i, List<int> stones, List<int> libs) {
+        this.stamp = this.stamp + 1;
+        int col = this.c[i];
+        stones.Clear();
+        if (libs != null) { libs.Clear(); }
+        int libCount = 0;
+        List<int> stack = new List<int>();
+        List<int> nb = new List<int>();
+        stack.Add(i);
+        this.mark[i] = this.stamp;
+        while (stack.Count > 0) {
+            int s = stack[stack.Count - 1];
+            stack.RemoveAt(stack.Count - 1);
+            stones.Add(s);
+            this.Neighbors(s, nb);
+            for (int k = 0; k < nb.Count; k = k + 1) {
+                int t = nb[k];
+                if (this.mark[t] == this.stamp) { continue; }
+                if (this.c[t] == col) { this.mark[t] = this.stamp; stack.Add(t); }
+                else if (this.c[t] == 0) { this.mark[t] = this.stamp; libCount = libCount + 1; if (libs != null) { libs.Add(t); } }
+            }
+        }
+        return libCount;
+    }
+
+    // 合法性检查（不落子）
+    public bool Legal(int i) {
+        if (i < 0) { return true; }
+        if (this.c[i] != 0 || i == this.ko) { return false; }
+        int col = this.toMove;
+        int opp = 3 - col;
+        List<int> nb = new List<int>();
+        this.Neighbors(i, nb);
+        for (int k = 0; k < nb.Count; k = k + 1) { if (this.c[nb[k]] == 0) { return true; } }
+        List<int> st = new List<int>();
+        this.c[i] = col;
+        bool ok = false;
+        for (int k = 0; k < nb.Count && !ok; k = k + 1) {
+            int t = nb[k];
+            if (this.c[t] == opp && this.Group(t, st, null) == 0) { ok = true; }
+            else if (this.c[t] == col && this.Group(t, st, null) > 0) { ok = true; }
+        }
+        this.c[i] = 0;
+        return ok;
+    }
+
+    // 落子；返回提子数（-1 非法）
+    public int Play(int i) {
+        if (i < 0) {
+            this.passes = this.passes + 1;
+            this.ko = -1;
+            this.history.Add(-1);
+            this.toMove = 3 - this.toMove;
+            return 0;
+        }
+        if (!this.Legal(i)) { return -1; }
+        int col = this.toMove; int opp = 3 - col;
+        this.c[i] = col;
+        List<int> nb = new List<int>();
+        List<int> st = new List<int>();
+        this.Neighbors(i, nb);
+        int captured = 0; int lastCap = -1;
+        for (int k = 0; k < nb.Count; k = k + 1) {
+            int t = nb[k];
+            if (this.c[t] == opp && this.Group(t, st, null) == 0) {
+                for (int s = 0; s < st.Count; s = s + 1) { this.c[st[s]] = 0; }
+                captured = captured + st.Count;
+                lastCap = st[0];
+            }
+        }
+        // 单子提单子 → 劫
+        this.ko = -1;
+        if (captured == 1) {
+            int libs = this.Group(i, st, null);
+            if (st.Count == 1 && libs == 1) { this.ko = lastCap; }
+        }
+        if (col == 1) { this.capB = this.capB + captured; } else { this.capW = this.capW + captured; }
+        this.passes = 0;
+        this.history.Add(i);
+        this.toMove = opp;
+        return captured;
+    }
+
+    // 数子法：子 + 只被一方包围的空点；返回每个点的归属（0 中立 1 黑 2 白）
+    public int[] Territory() {
+        int[] own = new int[this.n * this.n];
+        int[] seen = new int[this.n * this.n];
+        List<int> nb = new List<int>();
+        for (int i = 0; i < this.n * this.n; i = i + 1) {
+            if (this.c[i] != 0) { own[i] = this.c[i]; continue; }
+            if (seen[i] != 0) { continue; }
+            List<int> region = new List<int>();
+            List<int> stack = new List<int>();
+            stack.Add(i); seen[i] = 1;
+            bool touchB = false; bool touchW = false;
+            while (stack.Count > 0) {
+                int s = stack[stack.Count - 1]; stack.RemoveAt(stack.Count - 1);
+                region.Add(s);
+                this.Neighbors(s, nb);
+                for (int k = 0; k < nb.Count; k = k + 1) {
+                    int t = nb[k];
+                    if (this.c[t] == 1) { touchB = true; }
+                    else if (this.c[t] == 2) { touchW = true; }
+                    else if (seen[t] == 0) { seen[t] = 1; stack.Add(t); }
+                }
+            }
+            int o = touchB && !touchW ? 1 : (touchW && !touchB ? 2 : 0);
+            for (int k = 0; k < region.Count; k = k + 1) { own[region[k]] = o; }
+        }
+        return own;
+    }
+    public double ScoreBlackMinusWhite(double komi) {
+        int[] t = this.Territory();
+        int b = 0; int w = 0;
+        for (int i = 0; i < t.Length; i = i + 1) { if (t[i] == 1) { b = b + 1; } else if (t[i] == 2) { w = w + 1; } }
+        return b - w - komi;
+    }
+
+    // 是否是 col 的真眼形（四邻全是己方）
+    public bool IsEye(int i, int col) {
+        if (this.c[i] != 0) { return false; }
+        List<int> nb = new List<int>();
+        this.Neighbors(i, nb);
+        for (int k = 0; k < nb.Count; k = k + 1) { if (this.c[nb[k]] != col) { return false; } }
+        return true;
+    }
+}
+
+// 电脑：启发式 + 9 路时用蒙特卡洛随机对局校正
+public class GoAi {
+    public static int Heuristic(GoBoard b, int i, KRng rng) {
+        int col = b.toMove; int opp = 3 - col;
+        if (b.IsEye(i, col)) { return -100000; }
+        List<int> nb = new List<int>();
+        List<int> st = new List<int>();
+        b.Neighbors(i, nb);
+        int s = rng.Range(6);
+        int n = b.n;
+        int x = i % n; int y = i / n;
+        int edge = Math.Min(Math.Min(x, y), Math.Min(n - 1 - x, n - 1 - y));
+        if (b.history.Count < n) { s = s + (edge == 2 || (n >= 13 && edge == 3) ? 30 : (edge <= 1 ? -30 : 10)); }
+        if (edge == 0) { s = s - 12; }
+        for (int k = 0; k < nb.Count; k = k + 1) {
+            int t = nb[k];
+            if (b.c[t] == opp) {
+                int libs = b.Group(t, st, null);
+                if (libs == 1) { s = s + 400 + st.Count * 60; }        // 提子
+                else if (libs == 2) { s = s + 40 + st.Count * 6; }     // 紧气
+            } else if (b.c[t] == col) {
+                int libs = b.Group(t, st, null);
+                if (libs == 1) { s = s + 300 + st.Count * 50; }        // 长气逃跑
+                s = s + 6;
+            }
+        }
+        // 自紧气检查：落下后若自己只剩一口气则重罚
+        b.c[i] = col;
+        int my = b.Group(i, st, null);
+        b.c[i] = 0;
+        if (my == 1) { s = s - 500; } else if (my == 2) { s = s - 20; }
+        // 离已有子近一些
+        int near = 0;
+        for (int dy = -2; dy <= 2; dy = dy + 1) {
+            for (int dx = -2; dx <= 2; dx = dx + 1) {
+                int xx = x + dx; int yy = y + dy;
+                if (xx < 0 || yy < 0 || xx >= n || yy >= n) { continue; }
+                if (b.c[yy * n + xx] != 0) { near = near + 1; }
+            }
+        }
+        if (b.history.Count > 4) { s = s + Math.Min(near, 4) * 5; }
+        return s;
+    }
+
+    public static List<int> Moves(GoBoard b) {
+        List<int> res = new List<int>();
+        for (int i = 0; i < b.n * b.n; i = i + 1) { if (b.c[i] == 0 && b.Legal(i) && !b.IsEye(i, b.toMove)) { res.Add(i); } }
+        return res;
+    }
+
+    // 随机对局到底，返回黑减白
+    static double Playout(GoBoard b, KRng rng) {
+        int limit = b.n * b.n * 2;
+        int passes = 0;
+        List<int> empt = new List<int>();
+        while (limit > 0 && passes < 2) {
+            limit = limit - 1;
+            empt.Clear();
+            for (int i = 0; i < b.n * b.n; i = i + 1) { if (b.c[i] == 0) { empt.Add(i); } }
+            int played = -1;
+            int tries = Math.Min(empt.Count, 12);
+            for (int t = 0; t < tries; t = t + 1) {
+                int k = rng.Range(empt.Count);
+                int i = empt[k];
+                if (!b.IsEye(i, b.toMove) && b.Legal(i)) { played = i; break; }
+            }
+            if (played < 0) { b.Play(-1); passes = passes + 1; } else { b.Play(played); passes = 0; }
+        }
+        return b.ScoreBlackMinusWhite(7.5);
+    }
+
+    public static int Choose(GoBoard b, int level, KRng rng) {
+        List<int> moves = GoAi.Moves(b);
+        if (moves.Count == 0) { return -1; }
+        // 启发式排序
+        List<int> sc = new List<int>();
+        List<int> ord = new List<int>();
+        for (int k = 0; k < moves.Count; k = k + 1) {
+            int s = GoAi.Heuristic(b, moves[k], rng);
+            int j = ord.Count;
+            ord.Add(moves[k]); sc.Add(s);
+            while (j > 0 && sc[j] > sc[j - 1]) {
+                int t = sc[j]; sc[j] = sc[j - 1]; sc[j - 1] = t;
+                int u = ord[j]; ord[j] = ord[j - 1]; ord[j - 1] = u;
+                j = j - 1;
+            }
+        }
+        if (sc[0] < -200) { return -1; }   // 无好棋：虚手
+        if (level == 0 || b.n > 9) { return ord[rng.Range(Math.Min(level == 0 ? 4 : 2, ord.Count))]; }
+        // 9 路：前若干候选各打若干随机对局
+        int cands = Math.Min(level == 1 ? 6 : 10, ord.Count);
+        int plays = level == 1 ? 24 : 48;
+        int col = b.toMove;
+        int best = ord[0]; double bestV = -1e9;
+        for (int k = 0; k < cands; k = k + 1) {
+            double total = 0;
+            for (int p = 0; p < plays; p = p + 1) {
+                GoBoard g = b.Clone();
+                g.Play(ord[k]);
+                double r = GoAi.Playout(g, rng);
+                total = total + (col == 1 ? (r > 0 ? 1 : 0) : (r < 0 ? 1 : 0));
+            }
+            double v = total / plays + sc[k] * 0.0004;
+            if (v > bestV) { bestV = v; best = ord[k]; }
+        }
+        // 胜率太低且对方刚虚手：也虚手结束
+        return best;
+    }
+}

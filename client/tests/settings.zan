@@ -1,5 +1,5 @@
 using System;
-using Game.Foundation;
+using Zan.Game.Foundation;
 
 // 设置基座的项目侧断言：
 //   - 默认值来自声明；

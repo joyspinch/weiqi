@@ -1,5 +1,5 @@
 using System;
-using Game.Board;
+using Zan.Game.Board;
 
 // 围棋规则断言（项目消费共享包的视角）：
 // 项目里黑 = 1 = 玩家，白 = 2 = AI，颜色口径必须与包一致。

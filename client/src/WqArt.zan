@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Kit;
+using Platform;
 
 // 棋盘与棋子美术（多套可解锁样式）。视图支持裁剪（死活题放大显示局部）。
 public class WqArt {
@@ -136,7 +137,7 @@ public class WqArt {
 // 段落排版：用 Platform.TextFit（泰文按空格分词、中日文避头尾），放不下先缩字号
 public class WqText {
     public static double Para(double x, double y, double maxW, double maxH, string s, int col, double size) {
-        Platform.FitResult r = Platform.TextFit.Fit(s, maxW, maxH, size, 10, G.Measure);
+        FitResult r = TextFit.Fit(s, maxW, maxH, size, 10, G.Measure);
         double lh = r.lineHeight;
         double yy = y;
         for (int i = 0; i < r.lines.Count; i = i + 1) { G.Text(x, yy, r.lines[i], col, r.size, false); yy = yy + lh; }
